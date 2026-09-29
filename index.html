@@ -467,12 +467,7 @@
   </div>
   <div class="field">
     <label>Time Signature</label>
-    <select id="timeSig">
-      <option value="2">2/4</option>
-      <option value="3">3/4</option>
-      <option value="4" selected>4/4</option>
-      <option value="6">6/8</option>
-    </select>
+    <input type="number" id="timeSig" value="4" min="1" max="32" title="Beats per bar. Change it any time — while recording, applies starting next bar; with the cursor placed in a finished take, inserts a meter change there.">
   </div>
   <div class="field">
     <label>BPM</label>
@@ -631,7 +626,10 @@ const state = {
   // recording
   recordingStartTime: null,   // performance.now() when capture began
   recordingStartBar:  1,      // global timeline origin (set on first take, reset on full undo)
-  recordingBeatsPerBar: 4,    // beatsPerBar locked at first take — never changes mid-session
+  // Time signature map: sorted ascending by startBar, first entry's startBar
+  // always equals recordingStartBar. Supports mid-song meter changes —
+  // e.g. [{startBar:1,beatsPerBar:4},{startBar:21,beatsPerBar:3},{startBar:23,beatsPerBar:4}].
+  meterMap: [{ startBar: 1, beatsPerBar: 4 }],
   events: [],                 // { deltaBeats, msg, takeId } — tempo-independent, sorted ascending
   currentTakeId:     0,       // increments each record press
   currentTakeOffset: 0,       // beats from global origin to current take's bar 1
@@ -660,7 +658,7 @@ const state = {
 };
 
 // Undo/redo stacks — each entry is a full state snapshot:
-// { events, currentTakeId, recordingStartBar, recordingBeatsPerBar, preTakeBarStack, cursorBar }
+// { events, currentTakeId, recordingStartBar, meterMap, preTakeBarStack, cursorBar }
 let undoStack = [];
 let redoStack = [];
 
@@ -787,15 +785,105 @@ function totalRecordingBeats() {
 }
 
 function totalRecordingBars() {
-  return Math.max(0, Math.ceil(totalRecordingBeats() / state.recordingBeatsPerBar));
+  const { bar } = barBeatFromBeats(totalRecordingBeats());
+  return Math.max(0, bar - state.recordingStartBar + 1);
+}
+
+// ── TIME SIGNATURE MAP ──
+// state.meterMap: sorted ascending by startBar, segments cover
+// [startBar, nextSegment.startBar) beats-per-bar each. Invariant: no two
+// adjacent segments share the same beatsPerBar (auto-merged by setMeterAt).
+
+// beatsPerBar in effect at a given bar (>= recordingStartBar)
+function bpbAtBar(bar) {
+  const map = state.meterMap;
+  let bpb = map[0].beatsPerBar;
+  for (const seg of map) {
+    if (seg.startBar > bar) break;
+    bpb = seg.beatsPerBar;
+  }
+  return bpb;
+}
+
+// Cumulative beats from recordingStartBar to the start of `bar`, meter-map aware.
+function beatsAtBarStart(bar) {
+  const map = state.meterMap;
+  let beats = 0;
+  for (let i = 0; i < map.length; i++) {
+    const seg = map[i];
+    if (seg.startBar >= bar) break;
+    const segEndBar = (i + 1 < map.length) ? map[i + 1].startBar : bar;
+    const barsInSeg = Math.min(segEndBar, bar) - seg.startBar;
+    beats += barsInSeg * seg.beatsPerBar;
+  }
+  return beats;
+}
+
+// beats offset for a given (bar, beat) pair, meter-map aware.
+function beatsFromBarBeat(bar, beat) {
+  return beatsAtBarStart(bar) + (beat - 1);
 }
 
 // Convert beat offset from recording origin → { bar, beat } display values
 function barBeatFromBeats(beats) {
-  const bpb  = state.recordingBeatsPerBar;
-  const bar  = Math.floor(beats / bpb) + state.recordingStartBar;
-  const beat = Math.floor(beats % bpb) + 1;
-  return { bar, beat };
+  const map = state.meterMap;
+  let bar = state.recordingStartBar;
+  let remaining = beats;
+  for (let i = 0; i < map.length; i++) {
+    const seg = map[i];
+    const segEndBar = (i + 1 < map.length) ? map[i + 1].startBar : Infinity;
+    const barsInSeg = segEndBar - bar;
+    const beatsInSeg = barsInSeg * seg.beatsPerBar;
+    if (remaining < beatsInSeg || segEndBar === Infinity) {
+      const barsAdvanced = Math.floor(remaining / seg.beatsPerBar);
+      // Floored modulo (not JS's remainder op) so beats before the recording
+      // origin — a negative `remaining` — still map to a valid 1-based beat
+      // instead of beat 0.
+      const beatInBar = ((remaining % seg.beatsPerBar) + seg.beatsPerBar) % seg.beatsPerBar;
+      return { bar: bar + barsAdvanced, beat: beatInBar + 1 };
+    }
+    remaining -= beatsInSeg;
+    bar = segEndBar;
+  }
+  // unreachable — last segment always has segEndBar === Infinity
+  return { bar, beat: 1 };
+}
+
+// Insert/mutate a meter change starting at `bar`. Splits the containing
+// segment if `bar` falls inside it, or mutates in place if `bar` already
+// starts a segment. Merges adjacent segments that end up with equal bpb.
+function setMeterAt(bar, newBpb) {
+  undoStack.push(currentSnapshot());
+  redoStack = [];
+
+  const map = state.meterMap;
+
+  // No recording timeline anchored yet (never recorded, and not currently
+  // recording — hasTake itself only flips true once Stop is pressed, so it
+  // can't be used alone here) — just replace the single default segment.
+  if (!state.hasTake && state.mode !== 'recording') {
+    state.meterMap = [{ startBar: 1, beatsPerBar: newBpb }];
+    return;
+  }
+
+  if (bar <= state.recordingStartBar) {
+    map[0].beatsPerBar = newBpb;
+  } else {
+    let idx = map.length - 1;
+    for (let i = 0; i < map.length; i++) {
+      if (map[i].startBar > bar) { idx = i - 1; break; }
+    }
+    if (map[idx].startBar === bar) {
+      map[idx].beatsPerBar = newBpb;
+    } else {
+      map.splice(idx + 1, 0, { startBar: bar, beatsPerBar: newBpb });
+    }
+  }
+
+  // Merge pass: drop any segment whose bpb equals its predecessor's.
+  for (let i = map.length - 1; i > 0; i--) {
+    if (map[i].beatsPerBar === map[i - 1].beatsPerBar) map.splice(i, 1);
+  }
 }
 
 function updatePositionDisplay(bar, beat) {
@@ -894,15 +982,12 @@ function scheduleMetroBeat(beatIndex) {
 }
 
 function metronomeLoop() {
-  const bpb = state.hasTake ? state.recordingBeatsPerBar : state.beatsPerBar;
-
-  // Which beat within the bar (0-based) is firing right now
-  const beatIndex = state.metroBeat % bpb;
-
-  // If this is beat 0 of a new bar, increment metroBar first so display is correct
-  if (beatIndex === 0 && state.metroBeat > 0) {
-    state.metroBar++;
-  }
+  // beatIndex tracks position within the CURRENT bar directly (rather than a
+  // global counter mod bpb) since bpb can now change from bar to bar — a
+  // global-counter modulo would misalign the moment any segment's bpb differs
+  // from the one the counter last wrapped against.
+  const bpb = state.hasTake ? bpbAtBar(state.metroBar) : state.beatsPerBar;
+  const beatIndex = state.metroBeat;
 
   scheduleMetroBeat(beatIndex);
 
@@ -913,6 +998,10 @@ function metronomeLoop() {
   }
 
   state.metroBeat++;
+  if (state.metroBeat >= bpb) {
+    state.metroBeat = 0;
+    state.metroBar++;
+  }
 
   const beatLen = msPerBeat();
   state.metroNextTime += beatLen;
@@ -924,10 +1013,13 @@ function metronomeLoop() {
 function startMetronome(fromBar) {
   stopMetronome();
   state.metroBar      = fromBar;
-  state.metroBeat     = 1;  // loop starts at beat 2; beat 1 is fired below
+  state.metroBeat     = 0;
   state.metroNextTime = performance.now() + msPerBeat();
   // Fire beat 1 click immediately, then let the loop handle beat 2 onward
   scheduleMetroBeat(0);
+  const bpb = state.hasTake ? bpbAtBar(fromBar) : state.beatsPerBar;
+  state.metroBeat = 1 % bpb; // guard the pathological bpb===1 case (next tick is beat 1 of the NEXT bar)
+  if (state.metroBeat === 0) state.metroBar++;
   state.metroTimer    = setTimeout(metronomeLoop, msPerBeat());
 }
 
@@ -1017,28 +1109,21 @@ function startRecording() {
   stopAll();
 
   // Snapshot before this take so undo can restore to pre-take state
-  undoStack.push({
-    events:               state.events.slice(),
-    currentTakeId:        state.currentTakeId,
-    recordingStartBar:    state.recordingStartBar,
-    recordingBeatsPerBar: state.recordingBeatsPerBar,
-    preTakeBarStack:      state.preTakeBarStack.slice(),
-    cursorBar:            state.cursorBar,
-  });
+  undoStack.push(currentSnapshot());
   state.preTakeBarStack.push(state.cursorBar);
   redoStack = []; // new recording invalidates redo history
 
   // On the very first take, fix the global origin
   if (!state.hasTake) {
     state.recordingStartBar      = state.cursorBar;
-    state.recordingBeatsPerBar   = state.beatsPerBar;
+    state.meterMap                = [{ startBar: state.cursorBar, beatsPerBar: state.beatsPerBar }];
     state.events                 = [];
     state.currentTakeId          = 0;
   }
 
   state.currentTakeId++;
   // Offset in beats from recording origin to where this take starts
-  state.currentTakeOffset = (state.cursorBar - state.recordingStartBar) * state.recordingBeatsPerBar;
+  state.currentTakeOffset = beatsFromBarBeat(state.cursorBar, 1);
 
   state.mode = 'recording';
   state.recordingStartTime = performance.now();
@@ -1134,8 +1219,7 @@ function startPlayback() {
   stopAll();
 
   // Cursor position in beats from recording origin
-  const cursorOffsetBeats = (state.cursorBar - state.recordingStartBar) * state.recordingBeatsPerBar
-                          + (state.cursorBeat - 1);
+  const cursorOffsetBeats = beatsFromBarBeat(state.cursorBar, state.cursorBeat);
   const startIdx = state.events.findIndex(e => e.deltaBeats >= cursorOffsetBeats);
   if (startIdx === -1) { setStatus('Cursor past end of recording'); return; }
 
@@ -1211,7 +1295,7 @@ function applySnapshot(snap) {
   state.events               = snap.events.slice();
   state.currentTakeId        = snap.currentTakeId;
   state.recordingStartBar    = snap.recordingStartBar;
-  state.recordingBeatsPerBar = snap.recordingBeatsPerBar;
+  state.meterMap             = snap.meterMap.map(s => ({ ...s }));
   state.preTakeBarStack      = snap.preTakeBarStack.slice();
   state.hasTake              = state.events.length > 0;
   state.cursorBar            = snap.cursorBar;
@@ -1219,7 +1303,7 @@ function applySnapshot(snap) {
   if (!state.hasTake) {
     state.currentTakeId        = 0;
     state.recordingStartBar    = 1;
-    state.recordingBeatsPerBar = state.beatsPerBar;
+    state.meterMap              = [{ startBar: 1, beatsPerBar: state.beatsPerBar }];
     state.preTakeBarStack      = [];
   }
   noteSegments = state.hasTake ? computeNoteSegments(state.events) : [];
@@ -1233,7 +1317,7 @@ function currentSnapshot() {
     events:               state.events.slice(),
     currentTakeId:        state.currentTakeId,
     recordingStartBar:    state.recordingStartBar,
-    recordingBeatsPerBar: state.recordingBeatsPerBar,
+    meterMap:             state.meterMap.map(s => ({ ...s })),
     preTakeBarStack:      state.preTakeBarStack.slice(),
     cursorBar:            state.cursorBar,
   };
@@ -1266,8 +1350,7 @@ function truncateAfterCursor() {
   stopAll();
   if (!state.hasTake || state.events.length === 0) return;
 
-  const cursorBeats = (state.cursorBar - state.recordingStartBar) * state.recordingBeatsPerBar
-                    + (state.cursorBeat - 1);
+  const cursorBeats = beatsFromBarBeat(state.cursorBar, state.cursorBeat);
 
   const kept = state.events.filter(e => e.deltaBeats < cursorBeats);
   if (kept.length === state.events.length) {
@@ -1283,10 +1366,14 @@ function truncateAfterCursor() {
   state.dirty   = true;
   state.events  = kept;
   state.hasTake = kept.length > 0;
+  // Drop meter-map segments that started after the cursor — they described
+  // bars that no longer exist. Keep a segment starting exactly at the cursor
+  // bar since events at that bar itself may still remain.
+  state.meterMap = state.meterMap.filter(seg => seg.startBar <= state.cursorBar);
   if (!state.hasTake) {
     state.currentTakeId        = 0;
     state.recordingStartBar    = 1;
-    state.recordingBeatsPerBar = state.beatsPerBar;
+    state.meterMap              = [{ startBar: 1, beatsPerBar: state.beatsPerBar }];
     state.preTakeBarStack      = [];
   }
 
@@ -1366,34 +1453,68 @@ async function exportMidi() {
   const cleaned = cleanCC64(state.events);
   const PPQ = 480;
   const bpm = state.bpm;
-  const beatsPerBar = state.recordingBeatsPerBar;
 
   // Time signature — recorded pulses are always quarter-note length
-  // (msPerBeat), but 6/8 notates each pulse as an eighth note, so the
-  // exported denominator is 8 and ticks-per-pulse is halved to match.
-  const denominator = beatsPerBar === 6 ? 8 : 4;
-  const ticksPerPulse = PPQ * 4 / denominator;
+  // (msPerBeat), but a 6-beat bar notates each pulse as an eighth note, so
+  // its exported denominator is 8 and ticks-per-pulse is halved to match.
+  // Since this now varies per meter-map segment, ticks accumulate piecewise
+  // across segment boundaries rather than via one global multiply.
+  function denomForBpb(bpb) { return bpb === 6 ? 8 : 4; }
+  function ticksPerPulseForBpb(bpb) { return PPQ * 4 / denomForBpb(bpb); }
 
   // Tempo meta-event is always "microseconds per PPQ quarter note" by SMF
-  // spec, independent of the time signature. Since ticksPerPulse no longer
-  // equals PPQ for compound meters, scale usPerBeat so a pulse still takes
-  // the same real time (60000/bpm ms) it did during recording.
-  const usPerBeat = Math.round((60000000 / bpm) * (PPQ / ticksPerPulse));
+  // spec, independent of time signature. Since ticksPerPulse differs from
+  // PPQ for compound (6-beat) segments, usPerBeat must be scaled per segment
+  // so a recorded pulse keeps the same real-world duration (60000/bpm ms)
+  // regardless of which denominator it's notated with — same reasoning the
+  // original single-meter code used, just now per segment instead of global.
+  function usPerBeatForBpb(bpb) {
+    return Math.round((60000000 / bpm) * (PPQ / ticksPerPulseForBpb(bpb)));
+  }
+
+  // Precompute each segment's starting beat (meter-map aware) and starting
+  // tick (accumulated using each prior segment's own ticksPerPulse), so a
+  // pulse's absolute tick can be found by locating its segment and scaling
+  // only the remainder within that segment.
+  const segStarts = state.meterMap.map(seg => ({
+    ...seg,
+    startBeats: beatsAtBarStart(seg.startBar),
+  }));
+  let acc = 0;
+  for (let i = 0; i < segStarts.length; i++) {
+    segStarts[i].startTick = acc;
+    const segBeats = (i + 1 < segStarts.length)
+      ? segStarts[i + 1].startBeats - segStarts[i].startBeats
+      : Infinity;
+    if (segBeats !== Infinity) acc += segBeats * ticksPerPulseForBpb(segStarts[i].beatsPerBar);
+  }
+
+  function tickForDeltaBeats(deltaBeats) {
+    let seg = segStarts[0];
+    for (const s of segStarts) {
+      if (s.startBeats > deltaBeats) break;
+      seg = s;
+    }
+    return Math.round(seg.startTick + (deltaBeats - seg.startBeats) * ticksPerPulseForBpb(seg.beatsPerBar));
+  }
 
   // Build SMF Type 0
   const smf = new JZZ.MIDI.SMF(0, PPQ);
   const trk = new JZZ.MIDI.SMF.MTrk();
   smf.push(trk);
 
-  // Tempo
-  trk.add(0, JZZ.MIDI.smfTempo(usPerBeat));
-
-  trk.add(0, JZZ.MIDI.smfTimeSignature(beatsPerBar, denominator, 24, 8));
+  // One tempo + time-signature meta-event pair per meter-map segment, at its
+  // start tick (tempo must change alongside denominator so real-world pulse
+  // duration stays constant across a meter change).
+  for (const seg of segStarts) {
+    trk.add(seg.startTick, JZZ.MIDI.smfTempo(usPerBeatForBpb(seg.beatsPerBar)));
+    trk.add(seg.startTick, JZZ.MIDI.smfTimeSignature(seg.beatsPerBar, denomForBpb(seg.beatsPerBar), 24, 8));
+  }
 
   // Add events — trk.add() takes absolute ticks
   let lastTick = 0;
   for (const ev of cleaned) {
-    const tick = Math.round(ev.deltaBeats * ticksPerPulse);
+    const tick = tickForDeltaBeats(ev.deltaBeats);
     const msg = ev.msg;
 
     let midiMsg;
@@ -1678,17 +1799,28 @@ bpmInput.addEventListener('blur', () => {
   setStatus(`BPM: ${v}`);
 });
 
-// Time signature — locked during active recording (bar grid must stay stable
-// mid-take), but editable otherwise so loaded/finished takes can be re-timed.
-$('timeSig').addEventListener('change', () => {
-  $('timeSig').blur();
+// Time signature — a free beats-per-bar count (any positive integer, so a
+// single-beat pickup bar is possible). Changing it live, the same gesture as
+// BPM, inserts a meter change starting at the bar about to be recorded (if
+// currently recording) or at the cursor's bar (otherwise) — it does not
+// retroactively alter a bar already in progress.
+const timeSigInput = $('timeSig');
+timeSigInput.addEventListener('input', () => {
+  const v = parseInt(timeSigInput.value);
+  if (v >= 1) setStatus(`Time signature: ${v}`);
+});
+timeSigInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); timeSigInput.blur(); }
+});
+timeSigInput.addEventListener('blur', () => {
+  const v = Math.min(32, Math.max(1, parseInt(timeSigInput.value) || 4));
+  timeSigInput.value = v;
   if (state.mode === 'recording') {
-    $('timeSig').value = state.recordingBeatsPerBar;
-    setStatus('Time signature is locked while recording');
-    return;
-  }
-  if (state.hasTake) {
-    state.recordingBeatsPerBar = state.beatsPerBar;
+    setMeterAt(state.metroBar + 1, v);
+    setStatus(`Time signature: ${v} starting next bar`);
+  } else {
+    setMeterAt(state.cursorBar, v);
+    setStatus(`Time signature: ${v}`);
   }
   renderPianoRoll();
 });
@@ -1846,11 +1978,13 @@ function renderPianoRoll() {
   prCtx.fillStyle = '#0d0d14';
   prCtx.fillRect(0, 0, W, H);
 
-  // Window: 8 bars wide, playhead pinned at 75%
+  // Window: 8 bars wide (using the bar currently at the playhead as the
+  // reference bpb — an approximation for zoom level only; actual bar
+  // boundaries are drawn exactly via the meter map below), playhead at 50%
   const WINDOW_BARS = 8;
   const CURSOR_X    = Math.round(W * 0.5);
-  const bpb = state.hasTake ? state.recordingBeatsPerBar : state.beatsPerBar;
-  const windowBeats = WINDOW_BARS * bpb;
+  const refBpb = state.hasTake ? bpbAtBar(state.cursorBar) : state.beatsPerBar;
+  const windowBeats = WINDOW_BARS * refBpb;
   const beatsPerPx  = windowBeats / W;
 
   // Playhead in beats from recording origin
@@ -1862,8 +1996,7 @@ function renderPianoRoll() {
     cursorBeats = state.playbackStartOffsetBeats
                 + (performance.now() - state.playbackRealStartTime) / beatMs;
   } else {
-    cursorBeats = (state.cursorBar - state.recordingStartBar) * bpb
-                + (state.cursorBeat - 1);
+    cursorBeats = beatsFromBarBeat(state.cursorBar, state.cursorBeat);
   }
 
   const viewStartBeats = cursorBeats - CURSOR_X * beatsPerPx;
@@ -1875,24 +2008,33 @@ function renderPianoRoll() {
   const noteH = Math.max(2, H / pitchRange);
   function pitchY(pitch) { return H - ((pitch - PITCH_MIN) / pitchRange) * H - noteH; }
 
-  // beat + bar grid
+  // beat + bar grid — walk bars via the meter map (bars can have different
+  // beat counts, so lines aren't at a constant beat-modulo anymore) and draw
+  // each bar's internal beat lines using that bar's own beatsPerBar.
   const firstBeat = Math.floor(viewStartBeats);
   const lastBeat  = Math.ceil(viewStartBeats + windowBeats);
-  for (let b = firstBeat; b <= lastBeat; b++) {
-    const x = Math.round(beatsToX(b));
-    if (x < -2 || x > W + 2) continue;
-    const isBarLine = b % bpb === 0;
-    if (isBarLine) {
-      prCtx.fillStyle = '#44445a';
-      prCtx.fillRect(x, 0, 2, H);
-      const barNum = state.recordingStartBar + Math.floor(b / bpb);
-      prCtx.fillStyle = '#8888bb';
-      prCtx.font = 'bold 12px monospace';
-      prCtx.fillText(barNum, x + 4, 14);
-    } else {
-      prCtx.fillStyle = '#1e1e30';
-      prCtx.fillRect(x, 0, 1, H);
+  let { bar: gridBar } = barBeatFromBeats(firstBeat);
+  let gridBeats = beatsAtBarStart(gridBar);
+  while (gridBeats <= lastBeat) {
+    const gridBpb = state.hasTake ? bpbAtBar(gridBar) : refBpb;
+    for (let i = 0; i < gridBpb; i++) {
+      const b = gridBeats + i;
+      if (b < firstBeat || b > lastBeat) continue;
+      const x = Math.round(beatsToX(b));
+      if (x < -2 || x > W + 2) continue;
+      if (i === 0) {
+        prCtx.fillStyle = '#44445a';
+        prCtx.fillRect(x, 0, 2, H);
+        prCtx.fillStyle = '#8888bb';
+        prCtx.font = 'bold 12px monospace';
+        prCtx.fillText(gridBar, x + 4, 14);
+      } else {
+        prCtx.fillStyle = '#1e1e30';
+        prCtx.fillRect(x, 0, 1, H);
+      }
     }
+    gridBeats += gridBpb;
+    gridBar++;
   }
 
   // note segments (all takes) — stored in beats, drawn at current BPM scale
@@ -1925,7 +2067,7 @@ function renderPianoRoll() {
   prCtx.fillRect(playheadX - 6, 0, 14, H);
   prCtx.fillStyle = isRecording ? '#ff3333' : (isPlaying ? '#ffffff' : '#9090ee');
   prCtx.fillRect(playheadX, 0, 3, H);
-  const cursorBarNum = state.recordingStartBar + Math.floor(cursorBeats / bpb);
+  const cursorBarNum = barBeatFromBeats(cursorBeats).bar;
   prCtx.fillStyle = isRecording ? '#ff6666' : (isPlaying ? '#ffffff' : '#aaaaff');
   prCtx.font = 'bold 13px monospace';
   prCtx.fillText(cursorBarNum, playheadX + 5, H - 6);
@@ -1937,7 +2079,6 @@ function startRaf() {
     renderPianoRoll();
     // Keep bar/beat display in sync during playback via RAF
     if (state.mode === 'playing') {
-      const bpb = state.recordingBeatsPerBar;
       const beats = state.playbackStartOffsetBeats
                   + (performance.now() - state.playbackRealStartTime) / msPerBeat();
       const { bar, beat } = barBeatFromBeats(beats);
@@ -1965,11 +2106,14 @@ let currentSessionFileHandle = null;
 
 function buildSessionPayload() {
   return {
-    version:              2,
+    version:              3,
     events:               state.events,
     currentTakeId:        state.currentTakeId,
     recordingStartBar:    state.recordingStartBar,
-    recordingBeatsPerBar: state.recordingBeatsPerBar,
+    meterMap:             state.meterMap.map(s => ({ ...s })),
+    // kept for backward compat with old builds of this file: the meter at
+    // bar 1, in case a session saved here is later opened by pre-meterMap code
+    recordingBeatsPerBar: state.meterMap[0].beatsPerBar,
     cursorBar:            state.cursorBar,
     cursorBeat:           state.cursorBeat,
     bpm:                  state.bpm,
@@ -2030,7 +2174,13 @@ async function loadSession() {
     state.events                 = p.events;
     state.currentTakeId          = p.currentTakeId          ?? 1;
     state.recordingStartBar      = p.recordingStartBar      ?? 1;
-    state.recordingBeatsPerBar   = p.recordingBeatsPerBar   ?? p.beatsPerBar ?? 4;
+    // v3+ sessions carry a full meter map; older (v2 and earlier) sessions
+    // only have a flat beats-per-bar scalar — upgrade it to a one-segment map.
+    if (Array.isArray(p.meterMap) && p.meterMap.length) {
+      state.meterMap = p.meterMap.map(s => ({ ...s }));
+    } else {
+      state.meterMap = [{ startBar: state.recordingStartBar, beatsPerBar: p.recordingBeatsPerBar ?? p.beatsPerBar ?? 4 }];
+    }
     state.cursorBar              = p.cursorBar              ?? 1;
     state.cursorBeat             = p.cursorBeat             ?? 1;
     state.hasTake                = state.events.length > 0;
@@ -2038,8 +2188,8 @@ async function loadSession() {
     state.preTakeBarStack = Array(state.currentTakeId).fill(state.cursorBar);
     undoStack = [];
     redoStack = [];
-    if (p.bpm)         $('bpmInput').value = p.bpm;
-    if (p.beatsPerBar) $('timeSig').value  = p.beatsPerBar;
+    if (p.bpm) $('bpmInput').value = p.bpm;
+    $('timeSig').value = state.hasTake ? bpbAtBar(state.cursorBar) : (p.beatsPerBar ?? 4);
     currentSessionFileHandle = fh; // subsequent Cmd+S saves back to same file
     state.dirty = false;
     noteSegments = computeNoteSegments(state.events);
