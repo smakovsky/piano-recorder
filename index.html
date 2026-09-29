@@ -838,8 +838,9 @@ function barBeatFromBeats(beats) {
       const barsAdvanced = Math.floor(remaining / seg.beatsPerBar);
       // Floored modulo (not JS's remainder op) so beats before the recording
       // origin — a negative `remaining` — still map to a valid 1-based beat
-      // instead of beat 0.
-      const beatInBar = ((remaining % seg.beatsPerBar) + seg.beatsPerBar) % seg.beatsPerBar;
+      // instead of beat 0. Also floors any fractional part (e.g. mid-beat
+      // playback position) down to the current whole beat for display.
+      const beatInBar = Math.floor(((remaining % seg.beatsPerBar) + seg.beatsPerBar) % seg.beatsPerBar);
       return { bar: bar + barsAdvanced, beat: beatInBar + 1 };
     }
     remaining -= beatsInSeg;
