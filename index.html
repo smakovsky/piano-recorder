@@ -48,14 +48,42 @@
 
   /* ── TOP BAR ── */
   .top-bar {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
     gap: 16px;
-    padding: 14px 20px;
+    padding: 14px 56px 14px 20px;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     align-items: flex-end;
   }
+
+  /* Pinned to the top-bar's corner instead of flowing in the wrap so it
+     never claims a whole row by itself when the row runs out of space. */
+  .icon-btn {
+    position: absolute;
+    top: 14px;
+    right: 20px;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface2);
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+
+  .icon-btn:hover { background: #2a2a38; color: var(--text); }
+
+  .icon-btn:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+
+  .icon-btn svg { width: 18px; height: 18px; }
 
   .field {
     display: flex;
@@ -86,6 +114,10 @@
   input[type="number"] { width: 80px; }
 
   select:focus, input[type="number"]:focus { border-color: var(--blue); }
+
+  #profileSelect { min-width: 160px; }
+
+  .profile-field { display: flex; flex-direction: row; align-items: flex-end; gap: 6px; }
 
   /* ── TRANSPORT ── */
   .transport {
@@ -424,6 +456,15 @@
 
 <!-- TOP BAR -->
 <div class="top-bar">
+  <div class="field profile-field">
+    <div style="display:flex;flex-direction:column;gap:5px;">
+      <label>Profile</label>
+      <select id="profileSelect"><option value="">-- No profile --</option></select>
+    </div>
+    <button class="btn-stop btn-sm" id="btnProfileSave" style="font-size:11px;height:34px;padding:0 10px;" title="Save current settings to the selected profile">Save</button>
+    <button class="btn-stop btn-sm" id="btnProfileSaveAs" style="font-size:11px;height:34px;padding:0 10px;" title="Save current settings as a new profile">Save As&hellip;</button>
+    <button class="btn-panic btn-sm" id="btnProfileDelete" style="font-size:11px;height:34px;padding:0 10px;" title="Delete the selected profile">Delete</button>
+  </div>
   <div class="field">
     <label>Time Signature</label>
     <select id="timeSig">
@@ -483,10 +524,12 @@
       Play notes through computer audio
     </label>
   </div>
-  <div class="field" style="margin-left:auto;">
-    <label>&nbsp;</label>
-    <button class="btn-stop btn-sm" id="configShortcutsBtn" style="font-size:11px;height:34px;padding:0 12px;">Configure Keys</button>
-  </div>
+  <button class="icon-btn" id="configShortcutsBtn" type="button" aria-label="Configure keyboard shortcuts" title="Configure keyboard shortcuts">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3"></circle>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+    </svg>
+  </button>
 </div>
 
 <!-- TRANSPORT -->
@@ -641,6 +684,73 @@ function saveShortcuts() {
   localStorage.setItem('piano_recorder_shortcuts', JSON.stringify(shortcuts));
 }
 
+// Profiles: named snapshots of the I/O + audio settings in the top bar.
+// Stored as { name: { midiInputName, midiOutputName, echoLiveInput,
+//                      metroVolume, metroComputerAudio, metroMidiClick,
+//                      playbackComputerAudio } }
+let profiles = loadProfiles();
+let currentProfileName = localStorage.getItem('piano_recorder_last_profile') || '';
+
+function loadProfiles() {
+  try {
+    const p = JSON.parse(localStorage.getItem('piano_recorder_profiles'));
+    if (p && typeof p === 'object') return p;
+  } catch(e) {}
+  return {};
+}
+
+function saveProfilesToStorage() {
+  localStorage.setItem('piano_recorder_profiles', JSON.stringify(profiles));
+}
+
+function captureProfileSettings() {
+  return {
+    midiInputName:  midiInputSelect.options[midiInputSelect.selectedIndex]?.textContent || '',
+    midiOutputName: midiOutputSelect.options[midiOutputSelect.selectedIndex]?.textContent || '',
+    echoLiveInput:         echoLiveInput.checked,
+    metroVolume:           metroVolumeSlider.value,
+    metroComputerAudio:    metroComputerAudio.checked,
+    metroMidiClick:        metroMidiClick.checked,
+    playbackComputerAudio: playbackComputerAudio.checked,
+  };
+}
+
+function applyProfileSettings(p) {
+  if (!p) return;
+
+  if (p.midiInputName) {
+    const opt = Array.from(midiInputSelect.options).find(o => o.textContent === p.midiInputName);
+    if (opt) { midiInputSelect.value = opt.value; connectInput(parseInt(opt.value)); }
+  }
+  if (p.midiOutputName) {
+    const opt = Array.from(midiOutputSelect.options).find(o => o.textContent === p.midiOutputName);
+    if (opt) { midiOutputSelect.value = opt.value; connectOutput(parseInt(opt.value)); }
+  }
+
+  echoLiveInput.checked         = !!p.echoLiveInput;
+  metroComputerAudio.checked    = !!p.metroComputerAudio;
+  metroMidiClick.checked        = !!p.metroMidiClick;
+  playbackComputerAudio.checked = !!p.playbackComputerAudio;
+
+  if (p.metroVolume !== undefined) {
+    metroVolumeSlider.value = p.metroVolume;
+    metroVolVal.textContent = metroVolumeSlider.value;
+  }
+}
+
+function populateProfileSelect(selectName) {
+  const names = Object.keys(profiles).sort((a, b) => a.localeCompare(b));
+  profileSelect.innerHTML = '<option value="">-- No profile --</option>';
+  names.forEach(name => {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name;
+    profileSelect.appendChild(opt);
+  });
+  profileSelect.value = names.includes(selectName) ? selectName : '';
+  currentProfileName = profileSelect.value;
+}
+
 // ═══════════════════════════════════════════════════════════════
 // DOM REFS
 // ═══════════════════════════════════════════════════════════════
@@ -657,6 +767,7 @@ const btnExport        = $('btnExport');
 const takeInfo         = $('takeInfo');
 const midiInputSelect  = $('midiInputSelect');
 const midiOutputSelect = $('midiOutputSelect');
+const profileSelect    = $('profileSelect');
 const metroVolumeSlider= $('metroVolume');
 const metroVolVal      = $('metroVolVal');
 const metroComputerAudio = $('metroComputerAudio');
@@ -1388,6 +1499,12 @@ function populateDevices() {
     });
     connectOutput(0);
   }
+
+  // Apply the last-used profile's device selection, if it matches a device
+  // that's actually present, overriding the default index-0 connect above.
+  if (currentProfileName && profiles[currentProfileName]) {
+    applyProfileSettings(profiles[currentProfileName]);
+  }
 }
 
 function connectInput(idx) {
@@ -1939,6 +2056,48 @@ $('btnSave').addEventListener('click', saveSession);
 $('btnSaveAs').addEventListener('click', saveSessionAs);
 $('btnLoad').addEventListener('click', loadSession);
 
+// ═══════════════════════════════════════════════════════════════
+// PROFILES (saved MIDI I/O + audio settings)
+// ═══════════════════════════════════════════════════════════════
+profileSelect.addEventListener('change', () => {
+  currentProfileName = profileSelect.value;
+  localStorage.setItem('piano_recorder_last_profile', currentProfileName);
+  if (currentProfileName && profiles[currentProfileName]) {
+    applyProfileSettings(profiles[currentProfileName]);
+    setStatus(`Profile "${currentProfileName}" loaded`);
+  }
+});
+
+$('btnProfileSave').addEventListener('click', () => {
+  if (!currentProfileName) {
+    setStatus('No profile selected — use Save As… to create one');
+    return;
+  }
+  profiles[currentProfileName] = captureProfileSettings();
+  saveProfilesToStorage();
+  setStatus(`Profile "${currentProfileName}" saved`);
+});
+
+$('btnProfileSaveAs').addEventListener('click', () => {
+  const name = prompt('Profile name:', currentProfileName || '');
+  if (!name) return;
+  profiles[name] = captureProfileSettings();
+  saveProfilesToStorage();
+  populateProfileSelect(name);
+  localStorage.setItem('piano_recorder_last_profile', currentProfileName);
+  setStatus(`Profile "${name}" saved`);
+});
+
+$('btnProfileDelete').addEventListener('click', () => {
+  if (!currentProfileName) return;
+  if (!confirm(`Delete profile "${currentProfileName}"?`)) return;
+  delete profiles[currentProfileName];
+  saveProfilesToStorage();
+  populateProfileSelect('');
+  localStorage.setItem('piano_recorder_last_profile', '');
+  setStatus('Profile deleted');
+});
+
 // Warn before navigating away (back/forward, close tab, reload, etc.) if
 // there's a recorded take that hasn't been saved since its last change —
 // e.g. an accidental Cmd+Left/Right (browser back/forward) instead of the
@@ -1955,6 +2114,7 @@ window.addEventListener('beforeunload', e => {
 updatePositionDisplay(state.cursorBar, state.cursorBeat);
 updateTakeInfo();
 updateShortcutLegend();
+populateProfileSelect(currentProfileName);
 initMidi();
 renderPianoRoll();
 </script>
