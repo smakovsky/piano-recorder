@@ -1595,13 +1595,23 @@ function initMidi() {
   });
 }
 
-function populateDevices() {
+// preferredInputName/preferredOutputName let a caller (e.g. the device
+// reconnect-after-sleep handler below) ask to restore a specific device by
+// name; they take priority over the active profile's remembered device,
+// which takes priority over the first available device. This is the ONLY
+// place that calls connectInput/connectOutput during enumeration — every
+// caller that used to reconnect a second time itself (by name, after this
+// function already ran) was leaving two listeners on the same physical MIDI
+// port, so every incoming note fired handleMidiInput twice.
+function populateDevices(preferredInputName, preferredOutputName) {
   if (!jzzEngine) return;
 
   const info = jzzEngine.info();
   const inputs  = info.inputs  || [];
   const outputs = info.outputs || [];
   const profile = (currentProfileName && profiles[currentProfileName]) ? profiles[currentProfileName] : null;
+  const wantInputName  = preferredInputName  || profile?.midiInputName;
+  const wantOutputName = preferredOutputName || profile?.midiOutputName;
 
   // Inputs
   midiInputSelect.innerHTML = '';
@@ -1615,14 +1625,9 @@ function populateDevices() {
       opt.textContent = d.name;
       midiInputSelect.appendChild(opt);
     });
-    // Resolve the desired device (the active profile's remembered input, if
-    // present, else the first available) and connect exactly once — connecting
-    // twice in a row (e.g. a default connect immediately followed by a
-    // profile-driven reconnect to the same device) can leave two listeners on
-    // the same physical port, so every note fires handleMidiInput twice.
     let inputIdx = 0;
-    if (profile && profile.midiInputName) {
-      const match = inputs.findIndex(d => d.name === profile.midiInputName);
+    if (wantInputName) {
+      const match = inputs.findIndex(d => d.name === wantInputName);
       if (match !== -1) inputIdx = match;
     }
     midiInputSelect.value = inputIdx;
@@ -1641,8 +1646,8 @@ function populateDevices() {
       midiOutputSelect.appendChild(opt);
     });
     let outputIdx = 0;
-    if (profile && profile.midiOutputName) {
-      const match = outputs.findIndex(d => d.name === profile.midiOutputName);
+    if (wantOutputName) {
+      const match = outputs.findIndex(d => d.name === wantOutputName);
       if (match !== -1) outputIdx = match;
     }
     midiOutputSelect.value = outputIdx;
@@ -1650,7 +1655,7 @@ function populateDevices() {
   }
 
   // Apply the rest of the active profile's settings (device selection was
-  // already resolved above to avoid a double-connect).
+  // already resolved above).
   if (profile) {
     echoLiveInput.checked         = !!profile.echoLiveInput;
     metroComputerAudio.checked    = !!profile.metroComputerAudio;
@@ -1697,20 +1702,12 @@ navigator.requestMIDIAccess && navigator.requestMIDIAccess().then(access => {
     const prevInputName  = midiInputSelect.options[midiInputSelect.selectedIndex]?.textContent;
     const prevOutputName = midiOutputSelect.options[midiOutputSelect.selectedIndex]?.textContent;
 
-    // Give the OS a moment to fully enumerate the reconnected device
+    // Give the OS a moment to fully enumerate the reconnected device.
+    // Pass the previous selection into populateDevices itself rather than
+    // reconnecting again afterward — connecting twice in a row can leave two
+    // listeners on the same physical port, doubling every incoming note.
     setTimeout(() => {
-      populateDevices();
-
-      // Restore previously selected ports by name
-      if (prevInputName) {
-        const opt = Array.from(midiInputSelect.options).find(o => o.textContent === prevInputName);
-        if (opt) { midiInputSelect.value = opt.value; connectInput(parseInt(opt.value)); }
-      }
-      if (prevOutputName) {
-        const opt = Array.from(midiOutputSelect.options).find(o => o.textContent === prevOutputName);
-        if (opt) { midiOutputSelect.value = opt.value; connectOutput(parseInt(opt.value)); }
-      }
-
+      populateDevices(prevInputName, prevOutputName);
       setStatus('MIDI device reconnected');
     }, 500);
   };
