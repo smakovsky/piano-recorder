@@ -1601,6 +1601,7 @@ function populateDevices() {
   const info = jzzEngine.info();
   const inputs  = info.inputs  || [];
   const outputs = info.outputs || [];
+  const profile = (currentProfileName && profiles[currentProfileName]) ? profiles[currentProfileName] : null;
 
   // Inputs
   midiInputSelect.innerHTML = '';
@@ -1614,7 +1615,18 @@ function populateDevices() {
       opt.textContent = d.name;
       midiInputSelect.appendChild(opt);
     });
-    connectInput(0);
+    // Resolve the desired device (the active profile's remembered input, if
+    // present, else the first available) and connect exactly once — connecting
+    // twice in a row (e.g. a default connect immediately followed by a
+    // profile-driven reconnect to the same device) can leave two listeners on
+    // the same physical port, so every note fires handleMidiInput twice.
+    let inputIdx = 0;
+    if (profile && profile.midiInputName) {
+      const match = inputs.findIndex(d => d.name === profile.midiInputName);
+      if (match !== -1) inputIdx = match;
+    }
+    midiInputSelect.value = inputIdx;
+    connectInput(inputIdx);
   }
 
   // Outputs
@@ -1628,13 +1640,26 @@ function populateDevices() {
       opt.textContent = d.name;
       midiOutputSelect.appendChild(opt);
     });
-    connectOutput(0);
+    let outputIdx = 0;
+    if (profile && profile.midiOutputName) {
+      const match = outputs.findIndex(d => d.name === profile.midiOutputName);
+      if (match !== -1) outputIdx = match;
+    }
+    midiOutputSelect.value = outputIdx;
+    connectOutput(outputIdx);
   }
 
-  // Apply the last-used profile's device selection, if it matches a device
-  // that's actually present, overriding the default index-0 connect above.
-  if (currentProfileName && profiles[currentProfileName]) {
-    applyProfileSettings(profiles[currentProfileName]);
+  // Apply the rest of the active profile's settings (device selection was
+  // already resolved above to avoid a double-connect).
+  if (profile) {
+    echoLiveInput.checked         = !!profile.echoLiveInput;
+    metroComputerAudio.checked    = !!profile.metroComputerAudio;
+    metroMidiClick.checked        = !!profile.metroMidiClick;
+    playbackComputerAudio.checked = !!profile.playbackComputerAudio;
+    if (profile.metroVolume !== undefined) {
+      metroVolumeSlider.value = profile.metroVolume;
+      metroVolVal.textContent = metroVolumeSlider.value;
+    }
   }
 }
 
