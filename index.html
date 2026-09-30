@@ -808,6 +808,15 @@ function bpbAtBar(bar) {
 // Cumulative beats from recordingStartBar to the start of `bar`, meter-map aware.
 function beatsAtBarStart(bar) {
   const map = state.meterMap;
+  // Bars before the first segment (e.g. the piano roll's view window can
+  // extend left of the recording origin) extrapolate backward using the
+  // first segment's beatsPerBar, mirroring barBeatFromBeats's backward
+  // branch — otherwise this returns 0 for every such bar instead of a
+  // properly negative offset, desyncing the piano roll's bar grid from
+  // where notes actually render.
+  if (bar <= map[0].startBar) {
+    return (bar - map[0].startBar) * map[0].beatsPerBar;
+  }
   let beats = 0;
   for (let i = 0; i < map.length; i++) {
     const seg = map[i];
