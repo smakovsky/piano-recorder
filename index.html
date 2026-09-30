@@ -1988,13 +1988,17 @@ function renderPianoRoll() {
   prCtx.fillStyle = '#0d0d14';
   prCtx.fillRect(0, 0, W, H);
 
-  // Window: 8 bars wide (using the bar currently at the playhead as the
-  // reference bpb — an approximation for zoom level only; actual bar
-  // boundaries are drawn exactly via the meter map below), playhead at 50%
+  // Window: a fixed beat-count wide (not bar-count — bars can have different
+  // beatsPerBar now, so sizing the window off whichever bar the playhead
+  // currently sits in would make the zoom level jump every time playback
+  // crosses into a bar with a different beat count, e.g. visibly "stretching"
+  // the whole view for the duration of a 1-beat bar). Nominal 8 bars of 4
+  // beats each — actual bar boundaries are drawn exactly via the meter map
+  // below regardless of this constant, so it only sets the zoom level.
+  const WINDOW_BEATS_NOMINAL_BPB = 4;
   const WINDOW_BARS = 8;
   const CURSOR_X    = Math.round(W * 0.5);
-  const refBpb = state.hasTake ? bpbAtBar(state.cursorBar) : state.beatsPerBar;
-  const windowBeats = WINDOW_BARS * refBpb;
+  const windowBeats = WINDOW_BARS * WINDOW_BEATS_NOMINAL_BPB;
   const beatsPerPx  = windowBeats / W;
 
   // Playhead in beats from recording origin
@@ -2026,7 +2030,7 @@ function renderPianoRoll() {
   let { bar: gridBar } = barBeatFromBeats(firstBeat);
   let gridBeats = beatsAtBarStart(gridBar);
   while (gridBeats <= lastBeat) {
-    const gridBpb = state.hasTake ? bpbAtBar(gridBar) : refBpb;
+    const gridBpb = bpbAtBar(gridBar);
     for (let i = 0; i < gridBpb; i++) {
       const b = gridBeats + i;
       if (b < firstBeat || b > lastBeat) continue;
