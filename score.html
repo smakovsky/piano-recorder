@@ -1,0 +1,810 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Piano Score</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root { --bg: #0f0f12; --surface: #1a1a22; --surface2: #22222e; --border: #2e2e3e; --accent: #e53935; --text: #e0e0e0; --text-dim: #999; }
+  body { background: var(--bg); color: var(--text); font: 14px 'Helvetica Neue', Arial, sans-serif; min-height: 100vh; }
+  header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
+  h1 { font-size: 13px; font-weight: 600; letter-spacing: .15em; text-transform: uppercase; color: var(--text-dim); margin-right: 10px; }
+  button { font: inherit; color: var(--text); background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 7px 14px; cursor: pointer; }
+  select { font: inherit; color: var(--text); background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+  label { color: var(--text-dim); }
+  button:hover:not(:disabled) { border-color: var(--text-dim); }
+  button:focus-visible { outline: 2px solid #1e88e5; outline-offset: 2px; }
+  button:disabled { opacity: .4; cursor: default; }
+  #status { color: var(--text-dim); }
+  #status.error { color: #ff8a80; }
+  #pages { padding: 24px 16px; }
+  #pages.empty { display: grid; place-items: center; min-height: 60vh; color: var(--text-dim); text-align: center; }
+  .page { background: #fff; max-width: 1000px; margin: 0 auto 20px; border-radius: 3px; }
+  .page svg { display: block; width: 100%; height: auto; }
+  body.drag { box-shadow: inset 0 0 0 3px #1e88e5; }
+  @page { size: letter; margin: 0; }
+  @media print {
+    header { display: none; } body { background: #fff; } #pages { padding: 0; }
+    .page { max-width: none; margin: 0; border-radius: 0; break-after: page; } .page:last-child { break-after: auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Piano Score</h1>
+  <button id="open">Open recording…</button>
+  <button id="print" disabled>Print / PDF</button>
+  <button id="midi" disabled title="The notes as written, with your dynamics, pedal and tempo">Export MIDI</button>
+  <button id="xml" disabled>Export MusicXML</button>
+  <label>Bar lines <select id="follow"><option value="auto">Automatic</option><option value="metronome">From the metronome</option><option value="playing">From my playing</option></select></label>
+  <span id="status" role="status">Loading the engraver…</span>
+  <input id="file" type="file" accept=".json,.mid,.midi" hidden>
+</header>
+<main id="pages" class="empty"><p>Open a recorder session (.json) or a .mid file, or drop one here.</p></main>
+<script>
+// Performance → notation engine. Positions are in metronome beats (the meter's
+// denominator unit). Input notes are never modified: results go in q* fields.
+const ScoreEngine = (() => {
+  const EPS = 1e-6;
+
+  function notesFromEvents(events) {
+    const out = [], open = {};
+    for (const ev of events) {
+      const [st, p, v = 0] = ev.msg, kind = st & 0xF0, key = (st & 15) + '_' + p;
+      if (kind === 0x90 && v > 0) {
+        if (open[key]) open[key].off = ev.deltaBeats;
+        open[key] = { id: out.length, on: ev.deltaBeats, off: null, pitch: p, vel: v };
+        out.push(open[key]);
+      } else if ((kind === 0x80 || kind === 0x90) && open[key]) {
+        open[key].off = ev.deltaBeats; delete open[key];
+      }
+    }
+    for (const n of out) if (n.off === null) n.off = n.on + 1;
+    return out.sort((a, b) => a.on - b.on || a.pitch - b.pitch);
+  }
+
+  function pedalFromEvents(events) {
+    const ch = events.filter(e => (e.msg[0] & 0xF0) === 0xB0 && e.msg[1] === 64).map(e => [e.deltaBeats, e.msg[2] >= 64]);
+    return t => { let down = false; for (const [at, d] of ch) { if (at > t) break; down = d; } return down; };
+  }
+
+  // Beat groups: 3 eighths in 6/8, 9/8, 12/8, 3/8; otherwise one beat.
+  function groupsOfBar(bpb, unit) {
+    if (unit === 8 && bpb % 3 === 0) return Array(bpb / 3).fill(3);
+    if (unit === 8) { const g = Array(Math.floor(bpb / 2)).fill(2); if (bpb % 2) g[g.length - 1] = 3; return g; }
+    return Array(bpb).fill(1);
+  }
+
+  // Candidate subdivisions of a group, with a cost for being harder to read.
+  function gridsFor(len, unit) {
+    if (len === 3) return [{ n: 3, c: 0 }, { n: 6, c: 1 }, { n: 2, c: 6, t: 1 }, { n: 4, c: 10, t: 1 }, { n: 12, c: 10 }];
+    if (len === 2) return [{ n: 2, c: 0 }, { n: 4, c: 1 }, { n: 3, c: 4, t: 1 }, { n: 8, c: 10 }];
+    return [{ n: 1, c: 0 }, { n: 2, c: .5 }, { n: 4, c: 1.5 }, { n: 3, c: 2.5, t: 1 }, { n: 6, c: 8, t: 1 }, { n: 8, c: 9 }];
+  }
+
+  // A rolled chord: rising notes in quick succession, all still held at the end.
+  function markRolls(notes, msAt) {
+    const t = notes.map(n => msAt(n.on)), e = notes.map(n => msAt(n.off));
+    for (let i = 0; i < notes.length;) {
+      let j = i;
+      while (j + 1 < notes.length && notes[j + 1].pitch > notes[j].pitch && t[j + 1] - t[j] < 195) j++;
+      const run = notes.slice(i, j + 1);
+      const held = run.every((_, k) => e[i + k] > t[j] + 60);
+      if (run.length >= 4 && held && t[j] - t[i] > 90 && t[j] - t[i] < 1100 && (t[j] - t[i]) / (run.length - 1) > 35) {
+        for (const n of run) n.roll = notes[i].id; i = j + 1;
+      } else i++;
+    }
+  }
+
+  // Notes struck together (a chord is slightly spread) share one onset.
+  function cluster(notes, msAt) {
+    const cl = [];
+    for (const n of notes) {
+      const c = cl[cl.length - 1], t = msAt(n.on);
+      if (c && n.roll !== undefined && n.roll === c.roll) { c.notes.push(n); continue; }
+      if (c && c.roll === undefined && n.roll === undefined && t - msAt(c.notes[0].on) < 70 && t - msAt(c.notes[c.notes.length - 1].on) < 40
+          && !c.notes.some(m => m.pitch === n.pitch)) c.notes.push(n);
+      else cl.push({ notes: [n], roll: n.roll });
+    }
+    for (const c of cl) c.on = c.roll !== undefined ? c.notes[0].on : c.notes.reduce((s, n) => s + n.on, 0) / c.notes.length;
+    return cl;
+  }
+
+  // The bass carries the beat, so it resists being written off it.
+  // A bass already moving in this beat may run through it, though.
+  const isLow = c => Math.min(...c.notes.map(n => n.pitch)) < 56;
+  const offBeat = (x, c, grid, running) => {
+    if (grid.t || Math.abs(x - Math.round(x)) < EPS) return 0;
+    const low = isLow(c) && !running, half = Math.abs(x * 2 - Math.round(x * 2)) < EPS;
+    return low ? (half ? 1 : 3) : .6;
+  };
+  // Cost of writing two separate attacks at the same moment.
+  const together = (a, b, gapMs) => a.notes.some(n => b.notes.some(m => m.pitch === n.pitch)) ? 25 : Math.min(12, (gapMs / 45) ** 2 / 2);
+
+  // Best rhythm for attacks `at` ({x: beats from the group's start, c: cluster}).
+  // `before` is an attack already written on this group's first beat, if any.
+  function fitGroup(at, len, grids, ms, sigma, before) {
+    let best = null;
+    for (const grid of grids) {
+      const step = len / grid.n;
+      let row = null;
+      at.forEach(({ x: p0, c }, k) => {
+        const next = [];
+        for (let s = 0; s <= grid.n; s++) {
+          const dev = (p0 - s * step) * ms / sigma;
+          const weak = offBeat(s * step, c, grid, k > 0 && at[k - 1].x > .25 && isLow(at[k - 1].c)) + (k === 0 && s === 0 && before ? together(before.c, c, (p0 - before.x) * ms) : 0);
+          const share = k ? together(at[k - 1].c, c, (p0 - at[k - 1].x) * ms) : 0;
+          let from = -1, cost = row ? Infinity : 0;
+          if (row) for (let p = 0; p <= s; p++) {
+            const v = row[p].cost + (p === s ? share : 0);
+            if (v < cost) { cost = v; from = p; }
+          }
+          next.push({ cost: cost + weak + Math.min(dev * dev / 2, 40), path: row ? row[from].path.concat(s) : [s] });
+        }
+        row = next;
+      });
+      const r = row.reduce((a, b) => b.cost < a.cost ? b : a), total = r.cost + grid.c;
+      if (!best || total < best.total - EPS) best = { total, grid, pat: r.path.map(k => k * step) };
+    }
+    return best;
+  }
+  const PAIR = [{ n: 3, c: 3, t: 1 }, { n: 6, c: 5, t: 1 }];   // triplets spread over two beats
+
+  function quantizeOnsets(clusters, groups, msPerBeat) {
+    const fit = (g, mine, grids, before) => fitGroup(mine.map(c => ({ x: c.on - g.start, c })), g.len, grids, msPerBeat(g.start), 50, before);
+    // The attack, if any, that the previous group wrote on this group's first beat.
+    const spill = (prev, pat, start) => prev && pat && prev.mine.length && pat[pat.length - 1] > prev.len - EPS
+      ? { c: prev.mine[prev.mine.length - 1], x: prev.mine[prev.mine.length - 1].on - start } : null;
+    let prior = null;
+    let i = 0;
+    for (const g of groups) {
+      g.mine = [];
+      while (i < clusters.length && clusters[i].on < g.start + g.len) g.mine.push(clusters[i++]);
+      g.best = g.mine.length ? fit(g, g.mine, gridsFor(g.len, g.unit), spill(prior, prior && prior.best && prior.best.pat, g.start)) : null;
+      prior = g;
+    }
+    for (let k = 0; k + 1 < groups.length; k++) {
+      const a = groups[k], b = groups[k + 1];
+      if (a.len !== 1 || b.len !== 1 || a.bar !== b.bar || a.inBar % 2 || !b.mine.length) continue;
+      const mine = a.mine.concat(b.mine), last = groups[k - 1], p = fit({ start: a.start, len: 2 }, mine, PAIR, spill(last, last && last.best && last.best.pat, a.start));
+      if (p.total < (a.best ? a.best.total : 0) + b.best.total - EPS) { groups.splice(k, 2, { ...a, len: 2, mine, best: p }); }
+    }
+    // Second pass: rhythms that recur in the piece settle close calls.
+    const key = g => g.len + (g.best.grid.t ? 't|' : '|') + g.best.pat.map(x => x.toFixed(4)).join(' ');
+    const seen = new Map(), busy = groups.filter(g => g.best);
+    for (const g of busy) { const k = key(g), e = seen.get(k) || { len: g.len, best: g.best, count: 0 }; e.count++; seen.set(k, e); }
+    let was = null, wasPat = null;
+    const choice = busy.map(g => {
+      const rivals = [...seen].filter(([, e]) => e.len === g.len && e.best.pat.length === g.best.pat.length);
+      const total = rivals.reduce((a, [, e]) => a + e.count, 0), own = key(g), ms = msPerBeat(g.start);
+      let best = null;
+      for (const [k, e] of rivals) {
+        let cost = -1.2 * Math.log((e.count - (k === own ? 1 : 0) + .3) / (total + 1));
+        g.mine.forEach((c, i) => { const dev = (c.on - g.start - e.best.pat[i]) * ms / 50; cost += dev * dev / 2 + offBeat(e.best.pat[i], c, e.best.grid, i > 0 && g.mine[i - 1].on - g.start > .25 && isLow(g.mine[i - 1]));
+          if (i && e.best.pat[i] === e.best.pat[i - 1]) cost += together(g.mine[i - 1], c, (c.on - g.mine[i - 1].on) * ms); });
+        const over = was && Math.abs(was.start + was.len - g.start) < EPS ? spill(was, wasPat, g.start) : null;
+        if (over && e.best.pat[0] < EPS) cost += together(over.c, g.mine[0], (g.mine[0].on - g.start - over.x) * ms);
+        if (!best || cost < best.cost) best = { cost, e };
+      }
+      was = g; wasPat = best.e.best.pat;
+      return best.e.best;
+    });
+    busy.forEach((g, i) => { g.grid = choice[i].grid; g.mine.forEach((c, j) => { c.q = g.start + choice[i].pat[j]; }); });
+    const merged = new Map();
+    for (const c of clusters) for (const n of c.notes) {
+      n.qOn = Math.round(c.q * 5040) / 5040;
+      if (!merged.has(n.qOn)) merged.set(n.qOn, []);
+      merged.get(n.qOn).push(n);
+    }
+    for (const g of groups) { delete g.mine; delete g.best; }
+    return [...merged].sort((a, b) => a[0] - b[0]).map(([q, ns]) => ({ q, notes: ns.sort((a, b) => a.pitch - b.pitch) }));
+  }
+
+  // ── Finding the bars when the playing does not follow the metronome ──
+
+  // Does the playing follow the metronome? Compares how well the attacks fit the
+  // recorded beats with how well they fit deliberately wrong beats.
+  // About 0: unrelated to the metronome. Clearly above 0: played to it.
+  function metronomeLock(clusters, msPerBeat) {
+    const cost = (scale, shift) => {
+      let sum = 0;
+      for (const c of clusters) {
+        const x = c.on * scale + shift, ms = msPerBeat(c.on);
+        let best = 6;
+        for (const [n, extra] of [[1, 0], [2, .5], [3, 1.3], [4, 1.3]]) { const d = (x - Math.round(x * n) / n) * ms / 35; best = Math.min(best, extra + d * d / 2); }
+        sum += best;
+      }
+      return sum / clusters.length;
+    };
+    const wrong = [];
+    for (const k of [.873, .917, .943, 1.061, 1.087, 1.131]) for (const h of [0, .37]) wrong.push(cost(k, h));
+    return 1 - cost(1, 0) / (wrong.reduce((a, b) => a + b) / wrong.length);
+  }
+
+  const BAR = 5;   // every bar line must pay for itself
+  const METERS = [
+    { bpb: 4, unit: 4, beats: 4, per: 1, ideal: 660, c: 0 },
+    { bpb: 3, unit: 4, beats: 3, per: 1, ideal: 660, c: 1.5 },
+    { bpb: 6, unit: 8, beats: 2, per: 3, ideal: 950, c: 0 },
+  ];
+  // clusters carry .t (ms). Returns [{t, end, meter}] covering the piece.
+  function trackBars(clusters) {
+    const N = clusters.length, t = clusters.map(c => c.t), low = clusters.map(c => Math.min(...c.notes.map(n => n.pitch)));
+    const strength = clusters.map((c, i) => {
+      let s = .35 * Math.min(c.notes.length, 5), min = true, strict = true;
+      for (let j = i - 1; j >= 0 && t[i] - t[j] < 1000; j--) if (low[j] < low[i]) min = false;
+      for (let j = i + 1; j < N && t[j] - t[i] < 1000; j++) if (low[j] < low[i]) min = false; else if (low[j] === low[i] && t[j] - t[i] < 700) strict = false;
+      if (min && low[i] < 53) s += strict ? 5 : 3.5;
+      if (min && low[i] < 53) {                            // deepest bass for a while: more likely the bar than its middle
+        let wide = true;
+        for (let j = i - 1; j >= 0 && t[i] - t[j] < 1800; j--) if (low[j] < low[i]) wide = false;
+        for (let j = i + 1; j < N && t[j] - t[i] < 1800; j++) if (low[j] < low[i]) wide = false;
+        if (wide) s += 2;
+      }
+      if (c.roll !== undefined) s += 2;
+      return s;
+    });
+    const fit = (i, j, from, len, m) => {                  // attacks i..j-1 inside a bar [from, from+len)
+      let best = Infinity;
+      for (const bend of [0, -.06, .06, -.12, .12]) {      // the middle of the bar may lean
+        const mid = len * (.5 + bend) , half = m.beats / 2;
+        let cost = Math.abs(bend) * 18;
+        const beatOf = x => m.beats === 3 ? (x / len) * 3 : x < mid ? x / mid * half : half + (x - mid) / (len - mid) * half;
+        const bins = Array.from({ length: m.beats }, () => []);
+        for (let k = i; k < j; k++) { const b = Math.min(beatOf(t[k] - from), m.beats - EPS), g = Math.floor(b); bins[g].push(b - g); 
+          if (k > i && strength[k] > 4 && Math.abs(b - Math.round(b)) > .12) cost += 1; }
+        const ms = len / m.beats;
+        for (const bin of bins) {
+          if (!bin.length) { cost += .4; continue; }
+          let g = Infinity;
+          for (const grid of m.per === 3 ? [[3, 0], [6, 1.2]] : [[1, 0], [2, .4], [4, 1.5], [3, 1.6]]) {
+            let c = grid[1];
+            for (const p of bin) { const d = (p - Math.round(p * grid[0]) / grid[0]) * ms / 45; c += Math.min(d * d / 2, 6); }
+            g = Math.min(g, c);
+          }
+          cost += g;
+        }
+        best = Math.min(best, cost);
+        if (m.beats === 3) break;
+      }
+      return best;
+    };
+    // best[j] = states whose latest bar ends at attack j
+    const best = Array.from({ length: N + 1 }, () => []);
+    for (let i = 0; i < Math.min(N, 10); i++) best[i].push({ cost: i * 2 - strength[i], i: -1, prev: null });
+    const tail = t[N - 1] + 1;
+    for (let i = 0; i < N; i++) {
+      if (!best[i].length) continue;
+      const states = best[i].sort((a, b) => a.cost - b.cost).slice(0, 12);
+      for (let j = i + 1; j <= N; j++) {
+        const end = j < N ? t[j] : tail, D = end - t[i];
+        if (j < N && D > 9000) break;
+        for (const m of METERS) for (const bars of [1, 2]) {
+          const len = D / bars, beat = len / m.beats;
+          if (j < N && (beat < m.ideal * .55)) continue;
+          if (bars === 1 && beat > m.ideal * 2.6 && j < N) continue;
+          if (bars === 2 && (beat > m.ideal * 1.5)) continue;
+          let base = (m.c + BAR) * bars;
+          if (j < N) {
+            const p = Math.log(beat / m.ideal) / .28; base += Math.min(p * p / 2, 7);
+            if (bars === 2) { let k = i; while (k < j && t[k] < t[i] + len) k++; base += 3.5 + fit(i, k, t[i], len, m) + fit(k, j, t[i] + len, len, m); }
+            else base += fit(i, j, t[i], len, m);
+            base -= strength[j];
+          } else { if (bars === 2) continue; }
+          for (const st of states) {
+            let cost = st.cost + base;
+            let useLen = len;
+            if (st.prev) {
+              if (st.m !== m) cost += 7;
+              else if (j < N) { const d = Math.log(len / st.len) / .09; cost += Math.min(d * d / 2, 7); }
+              else if (D > st.len * 1.15) { if (D > st.len * 3) continue; cost += 4 * Math.floor(D / st.len); }
+              else useLen = st.len;
+              if (j === N && st.m !== m) continue;
+            }
+            best[j].push({ cost, i, prev: st, m, len: useLen, bars, t: t[i] });
+          }
+        }
+      }
+      best[i] = states;
+    }
+    let st = best[N].sort((a, b) => a.cost - b.cost)[0];
+    if (!st) return null;
+    const out = [];
+    for (; st.prev; st = st.prev) for (let b = st.bars - 1; b >= 0; b--) out.unshift({ t: st.t + b * st.len, len: st.len, m: st.m });
+    const last = out[out.length - 1];
+    while (last.t + last.len < tail && out.length < 5000) { const p = out[out.length - 1]; if (p.t + p.len >= tail) break; out.push({ t: p.t + p.len, len: p.len, m: p.m }); }
+    return out;
+  }
+
+  // Re-time notes onto tracked bars. Returns a piece in beats of those bars.
+  function rebar(notes, clusters, msAt, pedalAt) {
+    const tracked = trackBars(clusters);
+    if (!tracked) return null;
+    if (clusters[0].t < tracked[0].t - 1) { const f = tracked[0]; tracked.unshift({ t: f.t - f.len, len: f.len, m: f.m }); }
+    const bars = []; let q = 0;
+    for (const b of tracked) { bars.push({ number: bars.length + 1, start: q, bpb: b.m.bpb, unit: b.m.unit, t: b.t, len: b.len }); q += b.m.bpb; }
+    // Let the inside of each bar breathe: bend its middle to where the attacks sit.
+    for (const b of bars) {
+      b.mid = .5; if (b.bpb === 3) continue;
+      const inside = clusters.filter(c => c.t >= b.t - 1 && c.t < b.t + b.len - 1), half = b.bpb / 2;
+      let best = Infinity;
+      for (let e = -.14; e <= .141; e += .02) {
+        const mid = .5 + e; let cost = Math.abs(e) * 22;
+        const groups = b.unit === 8 ? [0, 3] : [0, 1, 2, 3], len = b.unit === 8 ? 3 : 1;
+        for (const g of groups) {
+          const at = inside.map(c => { const x = (c.t - b.t) / b.len; return { c, x: (x < mid ? x / mid * half : half + (x - mid) / (1 - mid) * half) - g }; }).filter(p => p.x >= 0 && p.x < len);
+          if (at.length) cost += fitGroup(at, len, gridsFor(len, b.unit), b.len / b.bpb, 45).total;
+        }
+        if (cost < best - EPS) { best = cost; b.mid = mid; }
+      }
+    }
+    const toBeat = ms => {
+      let b = bars[0]; for (const x of bars) { if (x.t > ms + .5) break; b = x; }
+      const x = (ms - b.t) / b.len, h = b.bpb / 2;
+      return b.start + (x < b.mid ? x / b.mid * h : h + (x - b.mid) / (1 - b.mid) * h);
+    };
+    const pedal = new Map(notes.map(n => [n.id, pedalAt(n.off)]));
+    for (const n of notes) { n.on = toBeat(msAt(n.on)); n.off = Math.max(n.on + .02, toBeat(msAt(n.off))); n.pedalled = pedal.get(n.id); }
+    const barAt = q => { let b = bars[0]; for (const x of bars) { if (x.start > q + EPS) break; b = x; } return b; };
+    return { bars, msPerBeat: q => { const b = barAt(q); return b.len / b.bpb; }, toBeat };
+  }
+
+  // Beam search over "how many of the lowest notes go to the left hand".
+  function splitHands(slots, msPerBeat) {
+    let beam = [{ cost: 0, L: 48, R: 69, tL: -9, tR: -9, held: [], prev: null, k: 0 }];
+    const handCost = (ps, at, last, t, q, ms) => {
+      if (!ps.length) return 0;
+      const lo = ps[0], hi = ps[ps.length - 1], span = hi - lo, mid = (lo + hi) / 2;
+      let c = span <= 12 ? Math.max(0, span - 9) * .2 : span <= 14 ? 3 : 8 + (span - 14) * 4;
+      if (ps.length > 5) c += 10 * (ps.length - 5);
+      const dt = Math.max(.12, (q - t) * ms / 1000);
+      const move = Math.max(0, Math.abs(mid - last) - 4);
+      return c + move * .12 / Math.sqrt(Math.min(dt, 2)) + Math.abs(mid - at) * .02;
+    };
+    for (const s of slots) {
+      const ms = msPerBeat(s.q), next = [];
+      for (const b of beam) {
+        const held = b.held.filter(h => h.n.off > s.notes[0].on + .15);
+        for (let k = 0; k <= s.notes.length; k++) {
+          const l = s.notes.slice(0, k).map(n => n.pitch), r = s.notes.slice(k).map(n => n.pitch);
+          const fix = p => s.notes.some(n => n.hand && (n.hand === 'L') !== (s.notes.indexOf(n) < k));
+          if (fix()) continue;
+          const withHeld = (ps, h) => ps.length ? ps.concat(held.filter(x => x.h === h).map(x => x.n.pitch)).sort((a, b) => a - b) : ps;
+          const L = withHeld(l, 'L'), R = withHeld(r, 'R');
+          let cost = b.cost + handCost(L, 48, b.L, b.tL, s.q, ms) + handCost(R, 70, b.R, b.tR, s.q, ms);
+          if (l.length && l[l.length - 1] > 64) cost += (l[l.length - 1] - 64) * .25;
+          if (r.length && r[0] < 55) cost += (55 - r[0]) * .25;
+          const idle = !l.length ? 'L' : !r.length ? 'R' : null;
+          if (s.notes.length > 1 && idle) cost += held.some(h => h.h === idle) ? .75 : 1.5;   // two hands are usually both busy
+          const mean = a => (a[0] + a[a.length - 1]) / 2;
+          next.push({ cost, L: l.length ? mean(l) : b.L, R: r.length ? mean(r) : b.R,
+            tL: l.length ? s.q : b.tL, tR: r.length ? s.q : b.tR, prev: b, k,
+            held: held.concat(s.notes.map((n, i) => ({ n, h: i < k ? 'L' : 'R' }))) });
+        }
+      }
+      beam = next.sort((a, b) => a.cost - b.cost).slice(0, 80);
+    }
+    let b = beam[0];
+    for (let i = slots.length - 1; i >= 0; i--, b = b.prev) slots[i].notes.forEach((n, j) => { n.qHand = j < b.k ? 'L' : 'R'; });
+  }
+
+  // Written length: the played length, pulled toward simple values and toward
+  // the next attack in the same hand. A chord gets one length.
+  function quantizeLengths(slots, groups, barEnd) {
+    const groupAt = q => groups.find(g => q < g.start + g.len - EPS) || groups[groups.length - 1];
+    for (const hand of ['L', 'R']) {
+      const seq = slots.map(s => ({ q: s.q, notes: s.notes.filter(n => n.qHand === hand) })).filter(s => s.notes.length);
+      seq.forEach((s, i) => {
+        const nextQ = i + 1 < seq.length ? seq[i + 1].q : barEnd(s.q);
+        const offs = s.notes.map(n => n.off - n.on).sort((a, b) => a - b);
+        const played = offs[Math.floor(offs.length / 2)];
+        const g = groupAt(s.q), fine = g.len / (g.grid && g.grid.n || 1);
+        const cands = new Set([nextQ - s.q]);
+        for (let e = s.q + fine; e < nextQ - EPS; e += fine) cands.add(e - s.q);
+        for (const h of groups) if (h.start > s.q + EPS && h.start < nextQ) cands.add(h.start - s.q);
+        const pedalled = s.notes[0].pedalled;
+        let best = null;
+        for (const d of cands) {
+          const gap = nextQ - s.q - d, end = s.q + d, eg = groupAt(end);
+          const ratio = Math.log2(d / Math.max(played, .05));
+          // A pedalled note sounds on after the key is up, so writing it longer is cheap.
+          let c = ratio > 0 ? ratio * (pedalled ? 1 : 1.3) : -ratio * 2;
+          if (gap > EPS) {
+            const inGroup = Math.min(gap, eg.start + eg.len - end), into = end - eg.start;
+            if (into > EPS) {                                            // rest starting inside a beat
+              const whole = Math.floor(inGroup + EPS), part = inGroup - whole;
+              c += (whole ? .5 + 1.6 * (whole - 1) : 0) + (part > EPS ? 2.2 : 0);
+              if (nextQ < eg.start + eg.len - EPS) c += 1.5;             // rest between two notes of one beat
+            }
+          }
+          if (Math.abs(d * 2 - Math.round(d * 2)) > EPS && !(g.grid && g.grid.t)) c += 1.5;
+          if (s.q < eg.start - EPS && end > eg.start + EPS) c += 1 + (Math.abs(s.q - g.start) > EPS ? 1 : 0); // needs a tie
+          if (!best || c < best.c) best = { c, d };
+        }
+        for (const n of s.notes) { n.qDur = best.d; n.voice = 1; }
+      });
+    }
+  }
+
+  const PROFILE_MAJ = [6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88];
+  const PROFILE_MIN = [6.33,2.68,3.52,5.38,2.6,3.53,2.54,4.75,3.98,2.69,3.34,3.17];
+  function detectKey(notes, fifths) {
+    const h = Array(12).fill(0);
+    for (const n of notes) h[n.pitch % 12] += Math.min(n.off - n.on, 4);
+    const corr = (a, b) => { const ma = a.reduce((x, y) => x + y) / 12, mb = b.reduce((x, y) => x + y) / 12;
+      let s = 0, p = 0, q = 0; a.forEach((x, i) => { s += (x - ma) * (b[i] - mb); p += (x - ma) ** 2; q += (b[i] - mb) ** 2; }); return s / Math.sqrt(p * q || 1); };
+    let best = null;
+    for (let t = 0; t < 12; t++) for (const minor of [false, true]) {
+      const prof = minor ? PROFILE_MIN : PROFILE_MAJ;
+      const r = corr(h, h.map((_, i) => prof[(i - t + 12) % 12]));
+      const maj = minor ? (t + 3) % 12 : t;
+      let f = (maj * 7) % 12; if (f > 6) f -= 12;
+      if (fifths !== undefined && f !== fifths && Math.abs(f - fifths) !== 12) continue;
+      if (!best || r > best.r) best = { r, fifths: f, minor, tonic: t };
+    }
+    return best;
+  }
+  // One key signature per section. A change must clearly save accidentals.
+  function findKeys(notes, bars) {
+    const inBar = bars.map(b => notes.filter(n => n.qOn >= b.start - EPS && n.qOn < b.start + b.bpb - EPS));
+    const fifth = p => (p % 12 * 7) % 12, off = (p, f) => ((fifth(p) - (f - 1)) % 12 + 12) % 12 > 6;
+    let row = null; const back = [];
+    inBar.forEach((ns, i) => {
+      const pcs = [...new Set(ns.map(n => n.pitch % 12))], next = [], from = [];
+      const bestPrev = row ? row.indexOf(Math.min(...row)) : 0;
+      for (let f = -6; f <= 6; f++) {
+        const emit = pcs.filter(p => off(p, f)).length + Math.abs(f) * .004;
+        const turn = i && bars[i].bpb !== bars[i - 1].bpb ? 7 : 14;   // sections often change both
+        const stay = row ? row[f + 6] : 0, move = row ? row[bestPrev] + turn : Infinity;
+        from.push(move < stay ? bestPrev : f + 6); next.push(Math.min(stay, move) + emit);
+      }
+      row = next; back.push(from);
+    });
+    let f = row.indexOf(Math.min(...row)); const keys = [];
+    for (let i = bars.length - 1; i >= 0; i--) { keys[i] = f - 6; f = back[i][f]; }
+    for (let i = 0; i < bars.length;) {
+      let j = i; while (j < bars.length && keys[j] === keys[i]) j++;
+      const k = detectKey(inBar.slice(i, j).flat(), keys[i]);
+      for (; i < j; i++) bars[i].key = k;
+    }
+  }
+  // Spell on the line of fifths, near the key signature.
+  function spell(pitch, key) {
+    const lo = key.fifths - (key.minor ? 2 : 4);
+    let f = (pitch % 12 * 7) % 12;                      // C=0, G=1, D=2 …
+    while (f < lo) f += 12;
+    while (f > lo + 11) f -= 12;
+    const idx = ((f + 1) % 7 + 7) % 7, alter = Math.floor((f + 1) / 7), step = 'FCGDAEB'[idx];
+    const natural = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[step];
+    return { step, alter, octave: (pitch - alter - natural) / 12 - 1 };
+  }
+
+  // opts: { bars: [{start, bpb, unit}], msPerBeat(beat), msAt(beat), pedalAt(beat), follow: 'auto'|'metronome'|'playing' }
+  function transcribe(notes, opts) {
+    let { bars, msPerBeat } = opts, tracked = false, scoreBeat = q => q;
+    const pedalAt = opts.pedalAt || (() => false), msAt = opts.msAt || (q => q * msPerBeat(0)), follow = opts.follow || 'auto';
+    for (const n of notes) n.pedalled = pedalAt(n.off);
+    markRolls(notes, msAt);
+    let clusters = cluster(notes, msAt);
+    for (const c of clusters) c.t = msAt(c.on);
+    const lock = metronomeLock(clusters, msPerBeat);
+    if (follow === 'playing' || (follow === 'auto' && lock < .12 && clusters.length > 16)) {
+      const r = rebar(notes, clusters, msAt, pedalAt);
+      if (r) {
+        ({ bars, msPerBeat } = r); tracked = true; scoreBeat = q => r.toBeat(msAt(q));
+        for (const c of clusters) c.on = c.roll !== undefined ? c.notes[0].on : c.notes.reduce((s, n) => s + n.on, 0) / c.notes.length;
+      }
+    }
+    // A spare bar catches notes that round up past the last bar line.
+    const z = bars[bars.length - 1];
+    bars = [...bars, { ...z, number: z.number + 1, start: z.start + z.bpb, t: z.t + z.len }];
+    const groups = [];
+    for (const b of bars) { let s = b.start, k = 0; for (const len of groupsOfBar(b.bpb, b.unit)) { groups.push({ start: s, len, unit: b.unit, bar: b, inBar: k++ }); s += len; } }
+    let slots = quantizeOnsets(clusters, groups.map(g => ({ ...g })), msPerBeat);
+    // Players sit slightly ahead of or behind the click. Take that lean out, then decide again.
+    const lean = clusters.map(c => (c.on - c.q) * msPerBeat(c.on));
+    const centre = lean.map((_, i) => { const w = lean.slice(Math.max(0, i - 12), i + 13).sort((a, b) => a - b); return Math.max(-60, Math.min(60, w[w.length >> 1])); });
+    clusters.forEach((c, i) => { c.on -= centre[i] / msPerBeat(c.on); });
+    slots = quantizeOnsets(clusters, groups, msPerBeat);
+    splitHands(slots, msPerBeat);
+    const barEnd = q => { for (const b of bars) if (q < b.start + b.bpb - EPS) return b.start + b.bpb; return q + 1; };
+    quantizeLengths(slots, groups, barEnd);
+    findKeys(notes, bars);
+    const barOf = q => bars.find(b => q < b.start + b.bpb - EPS) || bars[bars.length - 1];
+    for (const n of notes) n.spelling = spell(n.pitch, barOf(n.qOn).key);
+    return { notes, groups, slots, bars, key: bars[0].key, tracked, lock, msPerBeat, scoreBeat };
+  }
+  return { notesFromEvents, pedalFromEvents, groupsOfBar, transcribe, spell };
+})();
+</script>
+<script>
+// ── Session / MIDI file → { notes, bars, msPerBeat, pedalAt, title } ──
+function buildBars(meterMap, startBar, endBeat) {
+  const bars = []; let start = 0;
+  for (let b = startBar; start <= endBeat; b++) {
+    let seg = meterMap[0];
+    for (const s of meterMap) if (s.startBar <= b) seg = s;
+    const bpb = seg.beatsPerBar, unit = seg.beatUnit || (bpb === 6 ? 8 : 4);
+    bars.push({ number: b, start, bpb, unit }); start += bpb;
+  }
+  return bars;
+}
+function pieceFromEvents(events, bars, bpmAt, title) {
+  // Real time of a beat position; the tempo only ever changes at a bar line here.
+  let ms = 0; const marks = bars.map(b => { const m = { q: b.start, ms, per: 60000 / bpmAt(b.start) }; ms += b.bpb * m.per; return m; });
+  const msAt = q => { let m = marks[0]; for (const x of marks) { if (x.q > q) break; m = x; } return m.ms + (q - m.q) * m.per; };
+  return { title, bars, events, msAt, msPerBeat: q => 60000 / bpmAt(q) };
+}
+function pieceFromSession(p, title) {
+  if (!Array.isArray(p.events)) throw new Error('This JSON file is not a recorder session.');
+  const first = p.recordingStartBar || 1;
+  const meter = p.meterMap && p.meterMap.length ? p.meterMap
+    : [{ startBar: first, beatsPerBar: p.recordingBeatsPerBar || p.beatsPerBar || 4 }];
+  const tempo = p.tempoMap && p.tempoMap.length ? p.tempoMap : [{ startBar: first, bpm: p.bpm || 120 }];
+  const end = p.events.reduce((m, e) => Math.max(m, e.deltaBeats), 0);
+  const bars = buildBars(meter, first, end);
+  const barAt = q => { let r = bars[0]; for (const b of bars) { if (b.start > q) break; r = b; } return r.number; };
+  const bpmAt = q => { const n = barAt(q); let r = tempo[0].bpm; for (const t of tempo) if (t.startBar <= n) r = t.bpm; return r; };
+  return pieceFromEvents(p.events, bars, bpmAt, title);
+}
+function pieceFromMidi(buf, title) {
+  const d = new DataView(buf); let pos = 0;
+  const u8 = () => d.getUint8(pos++), str = n => { let s = ''; while (n--) s += String.fromCharCode(u8()); return s; };
+  const u32 = () => { pos += 4; return d.getUint32(pos - 4); }, u16 = () => { pos += 2; return d.getUint16(pos - 2); };
+  const vlq = () => { let v = 0, b; do { b = u8(); v = v * 128 + (b & 127); } while (b & 128); return v; };
+  if (str(4) !== 'MThd') throw new Error('This is not a MIDI file.');
+  const hl = u32(), hdr = pos; u16(); const tracks = u16(), ppq = u16(); pos = hdr + hl;
+  if (ppq & 0x8000) throw new Error('This MIDI file uses timecode instead of beats, which is not supported.');
+  const raw = [], tempos = [], meters = [];
+  for (let t = 0; t < tracks && pos + 8 <= d.byteLength; t++) {
+    const id = str(4), len = u32(), end = pos + len;
+    if (id !== 'MTrk') { pos = end; t--; continue; }
+    let tick = 0, st = 0;
+    while (pos < end) {
+      tick += vlq(); let b = u8();
+      if (b === 0xFF) {
+        const type = u8(), n = vlq(), at = pos;
+        if (type === 0x51) tempos.push({ tick, us: (u8() << 16) | (u8() << 8) | u8() });
+        if (type === 0x58) { const num = u8(); meters.push({ tick, num, den: 2 ** u8() }); }
+        pos = at + n;
+      } else if (b === 0xF0 || b === 0xF7) { const n = vlq(); pos += n; }
+      else {
+        let d1; if (b & 0x80) { st = b; d1 = u8(); } else d1 = b;
+        const kind = st & 0xF0, d2 = kind === 0xC0 || kind === 0xD0 ? 0 : u8();
+        if ((st & 15) !== 9 && (kind === 0x80 || kind === 0x90 || kind === 0xB0)) raw.push({ tick, msg: [st, d1, d2] });
+      }
+    }
+    pos = end;
+  }
+  if (!raw.length) throw new Error('This MIDI file has no notes.');
+  meters.sort((a, b) => a.tick - b.tick); tempos.sort((a, b) => a.tick - b.tick);
+  if (!meters.length || meters[0].tick > 0) meters.unshift({ tick: 0, num: 4, den: 4 });
+  for (const m of meters) { if (m.den === 2) { m.num *= 2; m.den = 4; } if (m.den !== 4 && m.den !== 8) throw new Error(`The time signature ${m.num}/${m.den} is not supported yet.`); }
+  const beatAt = tick => { let q = 0; meters.forEach((m, i) => { const to = Math.min(tick, i + 1 < meters.length ? meters[i + 1].tick : Infinity); if (to > m.tick) q += (to - m.tick) / (ppq * 4 / m.den); }); return q; };
+  const unitAt = q => { let r = meters[0].den; for (const m of meters) if (beatAt(m.tick) <= q + 1e-6) r = m.den; return r; };
+  const events = raw.sort((a, b) => a.tick - b.tick || (a.msg[0] & 0x10) - (b.msg[0] & 0x10)).map(e => ({ deltaBeats: beatAt(e.tick), msg: e.msg }));
+  const bars = []; let q = 0; const end = events[events.length - 1].deltaBeats;
+  for (let n = 1; q <= end; n++) { let m = meters[0]; for (const x of meters) if (beatAt(x.tick) <= q + 1e-6) m = x; bars.push({ number: n, start: q, bpb: m.num, unit: m.den }); q += m.num; }
+  const bpmAt = x => { let us = 500000; for (const t of tempos) if (beatAt(t.tick) <= x + 1e-6) us = t.us; return 60e6 / us * unitAt(x) / 4; };
+  return pieceFromEvents(events, bars, bpmAt, title);
+}
+function transcribePiece(piece, follow) {
+  const notes = ScoreEngine.notesFromEvents(piece.events);
+  if (!notes.length) throw new Error('This file has no notes.');
+  const r = ScoreEngine.transcribe(notes, { bars: piece.bars, msPerBeat: piece.msPerBeat, msAt: piece.msAt, follow, pedalAt: ScoreEngine.pedalFromEvents(piece.events) });
+  // Drop the empty bars before the first note and after the last one.
+  const lo = Math.min(...notes.map(n => n.qOn)), hi = Math.max(...notes.map(n => n.qOn + n.qDur));
+  return { ...r, title: piece.title, events: piece.events, bars: r.bars.filter(b => b.start + b.bpb > lo + 1e-6 && b.start < hi - 1e-6) };
+}
+
+// ── Score → MusicXML (one piano part, two staves) ──
+const DIV = 48; // ticks per quarter note
+const PLAIN = [[192,'whole',0],[144,'half',1],[96,'half',0],[72,'quarter',1],[48,'quarter',0],[36,'eighth',1],[24,'eighth',0],[18,'16th',1],[12,'16th',0],[9,'32nd',1],[6,'32nd',0],[3,'64th',0]];
+const TRIPLET = [[64,'half',0],[32,'quarter',0],[16,'eighth',0],[8,'16th',0],[4,'32nd',0]];
+
+function splitSpan(from, to, bar, groups) {
+  // Cut a span into printable values that keep the beats visible.
+  const out = [];
+  while (to - from > .01) {
+    const g = groups.find(g => from < g.b - .01) || groups[groups.length - 1];
+    const atBeat = Math.abs(from - g.a) < .01, left = to - from, glen = g.b - g.a;
+    let pick = null;
+    if (atBeat && left >= glen - .01) {
+      const whole = groups.filter(h => h.a >= from - .01 && h.b <= to + .01).map(h => h.b - from);
+      for (const len of whole.reverse()) { const v = PLAIN.find(v => Math.abs(v[0] - len) < .01); if (v) { pick = [...v, false]; break; } }
+    }
+    if (!pick) {
+      const room = Math.min(left, g.b - from), tri = g.tri && glen <= 96;
+      const syncopated = bar.unit === 4 && Math.abs(from - g.a - 24) < .01 && left >= 48 && !tri;
+      if (syncopated) pick = [48, 'quarter', 0, false];
+      else {
+        const table = tri && room < glen - .01 ? TRIPLET : PLAIN;
+        const v = table.find(v => v[0] <= room + .01);
+        pick = v ? [...v, table === TRIPLET] : [room, '64th', 0, false];
+      }
+    }
+    out.push({ from, len: pick[0], type: pick[1], dots: pick[2], tri: pick[3] }); from += pick[0];
+  }
+  return out;
+}
+
+function toMusicXML(score) {
+  const esc = s => String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+  const x = [], order = 'FCGDAEB';
+  const keyAlter = (s, f) => { const i = order.indexOf(s); return f > 0 ? (i < f ? 1 : 0) : (6 - i < -f ? -1 : 0); };
+  const ACC = { '-2': 'flat-flat', '-1': 'flat', 0: 'natural', 1: 'sharp', 2: 'double-sharp' };
+  let prev = null;
+  score.bars.forEach((bar, bi) => {
+    const T = 4 * DIV / bar.unit, barLen = bar.bpb * T;
+    const groups = score.groups.filter(g => g.start >= bar.start - 1e-6 && g.start < bar.start + bar.bpb - 1e-6)
+      .map(g => ({ a: (g.start - bar.start) * T, b: (g.start + g.len - bar.start) * T, tri: !!(g.grid && g.grid.t) }));
+    x.push(`<measure number="${bi + 1}">`);
+    const newMeter = !prev || prev.bpb !== bar.bpb || prev.unit !== bar.unit;
+    const f = bar.key.fifths, newKey = !prev || prev.key.fifths !== f;
+    if (newMeter || newKey) x.push(`<attributes>${bi ? '' : `<divisions>${DIV}</divisions>`}${newKey ? `<key><fifths>${f}</fifths><mode>${bar.key.minor ? 'minor' : 'major'}</mode></key>` : ''}${newMeter ? `<time><beats>${bar.bpb}</beats><beat-type>${bar.unit}</beat-type></time>` : ''}${bi ? '' : '<staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef>'}</attributes>`);
+    prev = bar;
+    ['R', 'L'].forEach((hand, si) => {
+      if (si) x.push(`<backup><duration>${barLen}</duration></backup>`);
+      const tail = `<staff>${si + 1}</staff>`, voice = `<voice>${si * 4 + 1}</voice>`;
+      const at = new Map();
+      for (const n of score.notes) if (n.qHand === hand) {
+        const a = (n.qOn - bar.start) * T, b = a + n.qDur * T;
+        if (b <= .01 || a >= barLen - .01) continue;
+        const k = Math.round(Math.max(a, 0)); if (!at.has(k)) at.set(k, { a: k, b: 0, notes: [] });
+        const c = at.get(k); c.b = Math.max(c.b, Math.round(Math.min(b, barLen))); c.notes.push({ n, before: a < -.01, after: b > barLen + .01 });
+      }
+      const chords = [...at.values()].sort((p, q) => p.a - q.a);
+      chords.forEach((c, i) => { if (chords[i + 1]) c.b = Math.min(c.b, chords[i + 1].a); });
+      const items = []; let pos = 0;
+      const rest = (a, b) => { for (const s of splitSpan(a, b, bar, groups)) items.push({ ...s, rest: true }); };
+      for (const c of chords) {
+        if (c.a > pos) rest(pos, c.a);
+        const parts = splitSpan(c.a, c.b, bar, groups);
+        parts.forEach((s, i) => items.push({ ...s, notes: c.notes, first: i === 0, last: i === parts.length - 1 }));
+        pos = c.b;
+      }
+      if (!chords.length) { x.push(`<note><rest measure="yes"/><duration>${barLen}</duration>${voice}${tail}</note>`); return; }
+      if (pos < barLen) rest(pos, barLen);
+      // Beam runs of short notes inside each beat; bracket triplets per beat.
+      for (const g of groups) {
+        const inG = items.filter(i => i.from >= g.a - .01 && i.from < g.b - .01);
+        let run = [];
+        const flush = () => { if (run.length > 1) run.forEach((i, k) => { i.beam = k === 0 ? 'begin' : k === run.length - 1 ? 'end' : 'continue'; }); run = []; };
+        for (const i of inG) { if (i.rest || /quarter|half|whole/.test(i.type)) flush(); else run.push(i); }
+        flush();
+        const tri = inG.filter(i => i.tri); if (tri.length > 1) { tri[0].tup = 'start'; tri[tri.length - 1].tup = 'stop'; }
+      }
+      const seen = {};
+      for (const it of items) {
+        const shape = `<type>${it.type}</type>${it.dots ? '<dot/>' : ''}`;
+        const mod = it.tri ? '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>' : '';
+        const tup = it.tup ? `<tuplet type="${it.tup}"/>` : '';
+        if (it.rest) { x.push(`<note><rest/><duration>${it.len}</duration>${voice}${shape}${mod}${tail}${tup && `<notations>${tup}</notations>`}</note>`); continue; }
+        it.notes.slice().sort((p, q) => p.n.pitch - q.n.pitch).forEach(({ n, before, after }, i) => {
+          const s = n.spelling, stop = !it.first || before, start = !it.last || after, id = s.step + s.octave;
+          const want = seen[id] ?? keyAlter(s.step, f); let acc = '';
+          if (!stop && want !== s.alter) { acc = `<accidental>${ACC[s.alter]}</accidental>`; seen[id] = s.alter; }
+          const nots = (stop ? '<tied type="stop"/>' : '') + (start ? '<tied type="start"/>' : '') + (i ? '' : tup) + (n.roll !== undefined && !stop && it.notes.length > 1 ? '<arpeggiate/>' : '');
+          x.push(`<note>${i ? '<chord/>' : ''}<pitch><step>${s.step}</step>${s.alter ? `<alter>${s.alter}</alter>` : ''}<octave>${s.octave}</octave></pitch><duration>${it.len}</duration>${stop ? '<tie type="stop"/>' : ''}${start ? '<tie type="start"/>' : ''}${voice}${shape}${acc}${mod}${tail}${!i && it.beam ? `<beam number="1">${it.beam}</beam>` : ''}${nots && `<notations>${nots}</notations>`}</note>`);
+        });
+      }
+    });
+    if (bi === score.bars.length - 1) x.push('<barline location="right"><bar-style>light-heavy</bar-style></barline>');
+    x.push('</measure>');
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="3.1"><work><work-title>${esc(score.title)}</work-title></work><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">\n${x.join('\n')}\n</part></score-partwise>\n`;
+}
+
+// ── Score → MIDI (notes as written; dynamics, pedal and tempo as played) ──
+function toMidi(score) {
+  const PPQ = 480, bars = score.bars, marks = [];
+  let tick = 0;
+  for (const b of bars) { marks.push({ q: b.start, tick, per: PPQ * 4 / b.unit }); tick += b.bpb * PPQ * 4 / b.unit; }
+  const end = tick;
+  const at = q => { let m = marks[0]; for (const x of marks) { if (x.q > q + 1e-6) break; m = x; } return Math.max(0, Math.min(end, Math.round(m.tick + (q - m.q) * m.per))); };
+  const bytes = s => [...new TextEncoder().encode(s)], u32 = n => [n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255];
+  const vlq = n => { n = Math.max(0, n); const o = [n & 127]; while (n >>= 7) o.unshift(n & 127 | 128); return o; };
+  const name = s => { const b = bytes(s); return { t: 0, o: 0, d: [0xFF, 3, ...vlq(b.length), ...b] }; };
+
+  const conductor = [];
+  let was = null, tempo = 0;
+  bars.forEach((b, i) => {
+    const t = marks[i].tick, us = Math.min(0xFFFFFF, Math.round(score.msPerBeat(b.start) * 1000 * b.unit / 4));
+    if (!was || was.bpb !== b.bpb || was.unit !== b.unit) conductor.push({ t, o: 1, d: [0xFF, 0x58, 4, b.bpb, Math.log2(b.unit), b.unit === 8 && b.bpb % 3 === 0 ? 36 : 96 / b.unit, 8] });
+    if (!was || was.key.fifths !== b.key.fifths || was.key.minor !== b.key.minor) conductor.push({ t, o: 1, d: [0xFF, 0x59, 2, b.key.fifths & 255, b.key.minor ? 1 : 0] });
+    if (us !== tempo) { conductor.push({ t, o: 1, d: [0xFF, 0x51, 3, us >> 16 & 255, us >> 8 & 255, us & 255] }); tempo = us; }
+    was = b;
+  });
+
+  // Both hands share one piano, so a key cannot be struck again while it is down.
+  const byKey = new Map();
+  for (const n of score.notes) {
+    const note = { a: at(n.qOn), b: at(n.qOn + n.qDur), pitch: n.pitch, vel: n.vel, hand: n.qHand };
+    if (!byKey.has(n.pitch)) byKey.set(n.pitch, []);
+    byKey.get(n.pitch).push(note);
+  }
+  // Same track layout as the files Notation Composer saves (names, one channel per hand, bank,
+  // program, volume, pedal on both), so that it can recognise the two staves as one piano.
+  const setup = (label, ch) => [name('Acoustic Grand Piano ' + label), { t: 0, o: 1, d: [0xB0 | ch, 0, 0] }, { t: 0, o: 1, d: [0xC0 | ch, 0] }, { t: 0, o: 1, d: [0xB0 | ch, 7, 96] }];
+  const chan = { R: 0, L: 1 }, hands = { R: setup('RH', 0), L: setup('LH', 1) };
+  const pedal = (t, v) => { for (const h of 'RL') hands[h].push({ t, o: 2, d: [0xB0 | chan[h], 64, v] }); };
+  for (const list of byKey.values()) {
+    list.sort((x, y) => x.a - y.a || y.b - x.b);
+    const kept = list.filter((n, i) => !i || n.a !== list[i - 1].a);
+    kept.forEach((n, i) => {
+      const b = Math.max(n.a + 1, kept[i + 1] ? Math.min(n.b, kept[i + 1].a) : n.b);
+      hands[n.hand].push({ t: n.a, o: 3, d: [0x90 | chan[n.hand], n.pitch, n.vel] }, { t: b, o: 1, d: [0x80 | chan[n.hand], n.pitch, 64] });
+    });
+  }
+  let down = 0;
+  for (const e of score.events) if ((e.msg[0] & 0xF0) === 0xB0 && e.msg[1] === 64 && e.msg[2] !== down) {
+    down = e.msg[2]; pedal(at(score.scoreBeat(e.deltaBeats)), down);
+  }
+  if (down) pedal(end, 0);
+
+  const out = [...bytes('MThd'), ...u32(6), 0, 1, 0, 3, PPQ >> 8, PPQ & 255];
+  for (const track of [conductor, hands.R, hands.L]) {
+    const body = []; let t = 0;
+    for (const e of track.sort((x, y) => x.t - y.t || x.o - y.o)) { body.push(...vlq(e.t - t), ...e.d); t = e.t; }
+    body.push(...vlq(end - t), 0xFF, 0x2F, 0);
+    out.push(...bytes('MTrk'), ...u32(body.length)); for (const b of body) out.push(b);
+  }
+  return new Uint8Array(out);
+}
+</script>
+<script>
+const $ = id => document.getElementById(id);
+let xml = null, midi = null, title = '', current = null;
+const status = (msg, error) => { $('status').textContent = msg; $('status').className = error ? 'error' : ''; };
+
+const toolkit = new Promise((resolve, reject) => {
+  const s = document.createElement('script');
+  s.src = 'https://cdn.jsdelivr.net/npm/verovio@6.4.1/dist/verovio-toolkit-wasm.js';
+  s.onerror = () => reject(new Error('The engraver could not be downloaded. Check your internet connection and reload.'));
+  s.onload = () => {
+    const ready = () => resolve(new verovio.toolkit());
+    if (verovio.module.calledRun) ready(); else verovio.module.onRuntimeInitialized = ready;
+  };
+  document.head.append(s);
+});
+toolkit.then(() => { if (!xml) status(''); }, e => status(e.message, true));
+
+async function openFile(file) {
+  if (!file) return;
+  current = file;
+  try {
+    status('Transcribing…');
+    const name = file.name.replace(/\.[^.]+$/, '');
+    const piece = /\.json$/i.test(file.name) ? pieceFromSession(JSON.parse(await file.text()), name) : pieceFromMidi(await file.arrayBuffer(), name);
+    const score = transcribePiece(piece, $('follow').value), out = toMusicXML(score), tk = await toolkit;
+    tk.setOptions({ pageWidth: 2159, pageHeight: 2794, scale: 40, adjustPageHeight: false, footer: 'none', breaks: 'auto', svgViewBox: true,
+      pageMarginTop: 120, pageMarginBottom: 100, pageMarginLeft: 120, pageMarginRight: 120 });
+    if (!tk.loadData(out)) throw new Error('The engraver could not read the score.');
+    $('pages').className = ''; $('pages').replaceChildren();
+    for (let p = 1; p <= tk.getPageCount(); p++) {
+      const div = document.createElement('div'); div.className = 'page'; div.innerHTML = tk.renderToSVG(p); $('pages').append(div);
+    }
+    xml = out; midi = toMidi(score); title = name; document.title = name + ' – Piano Score';
+    $('print').disabled = $('midi').disabled = $('xml').disabled = false;
+    const ks = [...new Set(score.bars.map(b => b.key))], k = ks[0], names = 'Cb Gb Db Ab Eb Bb F C G D A E B F# C#'.split(' '), s = names[k.fifths + 7], m = 'Ab Eb Bb F C G D A E B F# C# G# D# A#'.split(' ')[k.fifths + 7];
+    status(`${name}: ${score.notes.length} notes, ${score.bars.length} bars, ${k.minor ? m + ' minor' : s + ' major'}${ks.length > 1 ? ' at the start' : ''}. Bar lines follow ${score.tracked ? 'your playing' : 'the metronome'}.`);
+  } catch (e) { status(e instanceof SyntaxError ? 'This JSON file could not be read.' : e.message, true); }
+}
+$('open').onclick = () => $('file').click();
+$('file').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
+$('follow').onchange = () => openFile(current);
+$('print').onclick = () => print();
+function download(data, type, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type }));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+// "(score)" keeps it from being mistaken for the original recording.
+$('midi').onclick = () => download(midi, 'audio/midi', title + ' (score).mid');
+$('xml').onclick = () => download(xml, 'application/vnd.recordare.musicxml+xml', title + '.musicxml');
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drag'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drag'); });
+addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drag'); openFile(e.dataTransfer.files[0]); });
+</script>
+</body>
+</html>
