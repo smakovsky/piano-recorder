@@ -1,0 +1,2308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Piano MIDI Recorder</title>
+<script src="https://cdn.jsdelivr.net/npm/jzz"></script>
+<script src="https://cdn.jsdelivr.net/npm/jzz-midi-smf"></script>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg: #0f0f12;
+    --surface: #1a1a22;
+    --surface2: #22222e;
+    --border: #2e2e3e;
+    --accent: #e53935;
+    --accent-hover: #c62828;
+    --green: #43a047;
+    --blue: #1e88e5;
+    --text: #e0e0e0;
+    --text-dim: #888;
+    --text-muted: #555;
+    --record-glow: rgba(229, 57, 53, 0.4);
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Helvetica Neue', Arial, sans-serif;
+    font-size: 14px;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    user-select: none;
+  }
+
+  h1 {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  /* ── TOP BAR ── */
+  .top-bar {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 14px 56px 14px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    align-items: flex-end;
+  }
+
+  /* Pinned to the top-bar's corner instead of flowing in the wrap so it
+     never claims a whole row by itself when the row runs out of space. */
+  .icon-btn {
+    position: absolute;
+    top: 14px;
+    right: 20px;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface2);
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+
+  .icon-btn:hover { background: #2a2a38; color: var(--text); }
+
+  .icon-btn:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+
+  .icon-btn svg { width: 18px; height: 18px; }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .field label {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  select, input[type="number"] {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 7px 10px;
+    border-radius: 5px;
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+
+  select { min-width: 140px; cursor: pointer; }
+  input[type="number"] { width: 80px; }
+
+  select:focus, input[type="number"]:focus { border-color: var(--blue); }
+
+  #profileSelect { min-width: 160px; }
+
+  .profile-field { display: flex; flex-direction: row; align-items: flex-end; gap: 6px; }
+
+  /* ── TRANSPORT ── */
+  .transport {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 24px;
+    padding: 40px 20px;
+  }
+
+  .buttons {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+  }
+
+  button {
+    border: none;
+    border-radius: 8px;
+    font-weight: 700;
+    font-size: 13px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: background 0.15s, transform 0.1s, box-shadow 0.15s;
+    padding: 0 24px;
+    height: 48px;
+    outline: none;
+  }
+
+  button:active { transform: scale(0.97); }
+
+  .btn-record {
+    background: var(--accent);
+    color: #fff;
+    font-size: 15px;
+    height: 56px;
+    padding: 0 32px;
+    position: relative;
+  }
+
+  .btn-record:hover { background: var(--accent-hover); box-shadow: 0 0 20px var(--record-glow); }
+  .btn-record.recording {
+    animation: pulse-rec 1s ease-in-out infinite;
+    box-shadow: 0 0 24px var(--record-glow);
+  }
+
+  @keyframes pulse-rec {
+    0%, 100% { box-shadow: 0 0 16px var(--record-glow); }
+    50%       { box-shadow: 0 0 36px var(--record-glow); }
+  }
+
+  .btn-play  { background: var(--green); color: #fff; }
+  .btn-play:hover { background: #388e3c; }
+  .btn-play.playing { background: #2e7d32; }
+
+  .btn-stop  { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+  .btn-stop:hover { background: #2a2a38; }
+
+  .btn-undo  { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+  .btn-undo:hover { background: #2a2a38; }
+
+  .btn-export { background: var(--blue); color: #fff; }
+  .btn-export:hover { background: #1565c0; }
+
+  .btn-save  { background: var(--green); color: #fff; }
+  .btn-save:hover { background: #388e3c; }
+
+  .btn-load  { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+  .btn-load:hover { background: #2a2a38; }
+
+  .btn-save-as { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+  .btn-save-as:hover { background: #2a2a38; }
+
+  .btn-panic { background: #6a1a1a; color: #ff8a80; border: 1px solid #b71c1c; }
+  .btn-panic:hover { background: #b71c1c; color: #fff; }
+
+  button:disabled { opacity: 0.35; cursor: not-allowed; transform: none; }
+
+  /* ── POSITION DISPLAY ── */
+  .position-display {
+    display: flex;
+    gap: 32px;
+    align-items: center;
+  }
+
+  .pos-block {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .pos-label {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  .pos-value {
+    font-size: 36px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    min-width: 60px;
+    text-align: center;
+  }
+
+  .pos-separator {
+    font-size: 28px;
+    color: var(--text-muted);
+    margin-top: 6px;
+  }
+
+  .status-display {
+    font-size: 13px;
+    color: var(--text-dim);
+    letter-spacing: 0.05em;
+    min-height: 20px;
+    text-align: center;
+  }
+
+  .status-display.recording { color: var(--accent); }
+  .status-display.playing   { color: var(--green); }
+
+  /* ── BOTTOM BAR ── */
+  .bottom-bar {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding: 14px 20px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+
+  .take-info {
+    font-size: 12px;
+    color: var(--text-muted);
+    flex: 1;
+  }
+
+  /* ── METRONOME VOLUME ── */
+  .metro-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .metro-field label {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  .volume-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  input[type="range"] {
+    -webkit-appearance: none;
+    width: 100px;
+    height: 4px;
+    background: var(--border);
+    border-radius: 2px;
+    outline: none;
+    cursor: pointer;
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--text-dim);
+    cursor: pointer;
+  }
+
+  .vol-value {
+    font-size: 12px;
+    color: var(--text-dim);
+    min-width: 30px;
+    text-align: right;
+  }
+
+  /* ── SHORTCUTS PANEL ── */
+  .shortcuts {
+    padding: 10px 20px;
+    background: var(--bg);
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+
+  .shortcut-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  kbd {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 2px 6px;
+    font-family: monospace;
+    font-size: 10px;
+    color: var(--text-dim);
+  }
+
+  /* ── ERROR BANNER ── */
+  .error-banner {
+    background: #b71c1c;
+    color: #fff;
+    padding: 16px 20px;
+    font-size: 14px;
+    font-weight: 500;
+    display: none;
+  }
+
+  .error-banner.visible { display: block; }
+
+  /* ── SHORTCUT CONFIG MODAL ── */
+  .modal-overlay {
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,0.7);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 100;
+    display: none;
+  }
+
+  .modal-overlay.open { display: flex; }
+
+  .modal {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 24px;
+    min-width: 380px;
+    max-width: 90vw;
+  }
+
+  .modal h2 {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    margin-bottom: 20px;
+  }
+
+  .shortcut-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+    gap: 12px;
+  }
+
+  .shortcut-row span {
+    font-size: 13px;
+    color: var(--text);
+    flex: 1;
+  }
+
+  .key-capture {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--text);
+    cursor: pointer;
+    min-width: 140px;
+    text-align: center;
+    font-family: monospace;
+    transition: border-color 0.15s;
+  }
+
+  .key-capture.capturing {
+    border-color: var(--blue);
+    color: var(--blue);
+  }
+
+  .modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 20px;
+  }
+
+  .btn-sm {
+    height: 34px;
+    padding: 0 16px;
+    font-size: 12px;
+  }
+
+  .btn-cancel { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+  .btn-cancel:hover { background: #2a2a38; }
+  .btn-save { background: var(--blue); color: #fff; }
+  .btn-save:hover { background: #1565c0; }
+
+  /* ── PIANO ROLL ── */
+  .piano-roll-wrap {
+    height: 180px;
+    background: var(--bg);
+    border-top: 1px solid var(--border);
+    position: relative;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  #pianoRoll {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+</style>
+</head>
+<body>
+
+<div class="error-banner" id="errorBanner"></div>
+
+<h1>Piano MIDI Recorder</h1>
+
+<!-- TOP BAR -->
+<div class="top-bar">
+  <div class="field profile-field">
+    <div style="display:flex;flex-direction:column;gap:5px;">
+      <label>Profile</label>
+      <select id="profileSelect"><option value="">-- No profile --</option></select>
+    </div>
+    <button class="btn-stop btn-sm" id="btnProfileSave" style="font-size:11px;height:34px;padding:0 10px;" title="Save current settings to the selected profile">Save</button>
+    <button class="btn-stop btn-sm" id="btnProfileSaveAs" style="font-size:11px;height:34px;padding:0 10px;" title="Save current settings as a new profile">Save As&hellip;</button>
+    <button class="btn-panic btn-sm" id="btnProfileDelete" style="font-size:11px;height:34px;padding:0 10px;" title="Delete the selected profile">Delete</button>
+  </div>
+  <div class="field">
+    <label>Time Signature</label>
+    <input type="number" id="timeSig" value="4" min="1" max="32" title="Beats per bar. Change it any time — while recording, applies starting next bar; with the cursor placed in a finished take, inserts a meter change there.">
+  </div>
+  <div class="field">
+    <label>BPM</label>
+    <div style="display:flex;gap:6px;align-items:center;">
+      <input type="number" id="bpmInput" value="120" min="20" max="300">
+      <button class="btn-stop btn-sm" id="btnTap" style="font-size:11px;height:34px;padding:0 12px;flex-shrink:0;">Tap</button>
+    </div>
+  </div>
+  <div class="field">
+    <label>MIDI Input</label>
+    <select id="midiInputSelect"><option value="">-- No devices --</option></select>
+  </div>
+  <div class="field">
+    <label>MIDI Output</label>
+    <select id="midiOutputSelect"><option value="">-- No devices --</option></select>
+  </div>
+  <div class="field">
+    <label>&nbsp;</label>
+    <label style="display:flex;align-items:center;gap:6px;height:34px;font-weight:normal;font-size:12px;text-transform:none;letter-spacing:normal;white-space:nowrap;color:var(--text);" title="Turn off if your MIDI keyboard already sounds on its own (e.g. it's connected directly to your VST). Leave on if your keyboard needs this app to echo notes back out to make sound (e.g. 'local control off' keyboards).">
+      <input type="checkbox" id="echoLiveInput" checked>
+      Echo live input to MIDI output
+    </label>
+  </div>
+  <div class="metro-field">
+    <label>Metronome Volume</label>
+    <div class="volume-row">
+      <input type="range" id="metroVolume" min="0" max="127" value="90">
+      <span class="vol-value" id="metroVolVal">90</span>
+    </div>
+  </div>
+  <div class="field">
+    <label>&nbsp;</label>
+    <label style="display:flex;align-items:center;gap:6px;height:34px;font-weight:normal;font-size:12px;text-transform:none;letter-spacing:normal;white-space:nowrap;color:var(--text);">
+      <input type="checkbox" id="metroComputerAudio">
+      Click through computer audio
+    </label>
+  </div>
+  <div class="field">
+    <label>&nbsp;</label>
+    <label style="display:flex;align-items:center;gap:6px;height:34px;font-weight:normal;font-size:12px;text-transform:none;letter-spacing:normal;white-space:nowrap;color:var(--text);" title="Turn off if your MIDI output is a VST (e.g. Pianoteq) that isn't a GM drum kit — it'll otherwise play the click as a pitched note (e.g. F#) instead of a hi-hat.">
+      <input type="checkbox" id="metroMidiClick" checked>
+      Send click via MIDI
+    </label>
+  </div>
+  <div class="field">
+    <label>&nbsp;</label>
+    <label style="display:flex;align-items:center;gap:6px;height:34px;font-weight:normal;font-size:12px;text-transform:none;letter-spacing:normal;white-space:nowrap;color:var(--text);">
+      <input type="checkbox" id="playbackComputerAudio">
+      Play notes through computer audio
+    </label>
+  </div>
+  <button class="icon-btn" id="configShortcutsBtn" type="button" aria-label="Configure keyboard shortcuts" title="Configure keyboard shortcuts">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3"></circle>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+    </svg>
+  </button>
+</div>
+
+<!-- TRANSPORT -->
+<div class="transport">
+  <div class="position-display">
+    <div class="pos-block">
+      <div class="pos-label">Bar</div>
+      <div class="pos-value" id="posBar">1</div>
+    </div>
+    <div class="pos-separator">:</div>
+    <div class="pos-block">
+      <div class="pos-label">Beat</div>
+      <div class="pos-value" id="posBeat">1</div>
+    </div>
+  </div>
+
+  <div class="buttons">
+    <button class="btn-undo"   id="btnUndo">&#8592; Undo</button>
+    <button class="btn-undo"   id="btnRedo">Redo &#8594;</button>
+    <button class="btn-record" id="btnRecord">&#9679; Record</button>
+    <button class="btn-play"   id="btnPlay">&#9654; Play</button>
+    <button class="btn-stop"   id="btnStop">&#9632; Stop</button>
+    <button class="btn-panic"  id="btnTruncate">&#9986; Delete After</button>
+  </div>
+
+  <div class="status-display" id="statusDisplay">Ready</div>
+</div>
+
+<!-- PIANO ROLL -->
+<div class="piano-roll-wrap">
+  <canvas id="pianoRoll"></canvas>
+</div>
+
+<!-- BOTTOM BAR -->
+<div class="bottom-bar">
+  <button class="btn-export"  id="btnExport">Export MIDI</button>
+  <button class="btn-save"    id="btnSave">Save</button>
+  <button class="btn-save-as" id="btnSaveAs">Save As…</button>
+  <button class="btn-load"    id="btnLoad">Load Session</button>
+  <button class="btn-panic"   id="btnPanic">Panic</button>
+  <div class="take-info" id="takeInfo">No recording</div>
+</div>
+
+<!-- SHORTCUTS LEGEND -->
+<div class="shortcuts">
+  <div class="shortcut-item"><kbd id="kbdRecord">R</kbd> Record</div>
+  <div class="shortcut-item"><kbd>T</kbd> Tap Tempo</div>
+  <div class="shortcut-item"><kbd>Space</kbd> Play / Stop</div>
+  <div class="shortcut-item"><kbd>⌘Z</kbd> Undo</div>
+  <div class="shortcut-item"><kbd>⌘⇧Z</kbd> Redo</div>
+  <div class="shortcut-item"><kbd>⌘S</kbd> Save</div>
+  <div class="shortcut-item"><kbd>⌘⌫</kbd> Delete After Cursor</div>
+  <div class="shortcut-item"><kbd id="kbdPrevBar">Fn+Shift+←</kbd> Prev Bar</div>
+  <div class="shortcut-item"><kbd id="kbdNextBar">Fn+Shift+→</kbd> Next Bar</div>
+  <div class="shortcut-item"><kbd id="kbdGoStart">Fn+Shift+↑</kbd> Go to Start</div>
+  <div class="shortcut-item"><kbd id="kbdGoEnd">Fn+Shift+↓</kbd> Go to End</div>
+</div>
+
+<!-- SHORTCUT CONFIG MODAL -->
+<div class="modal-overlay" id="shortcutModal">
+  <div class="modal">
+    <h2>Configure Navigation Keys</h2>
+    <div class="shortcut-row">
+      <span>Previous Bar</span>
+      <div class="key-capture" id="capPrevBar" data-action="prevBar">Fn+Shift+←</div>
+    </div>
+    <div class="shortcut-row">
+      <span>Next Bar</span>
+      <div class="key-capture" id="capNextBar" data-action="nextBar">Fn+Shift+→</div>
+    </div>
+    <div class="shortcut-row">
+      <span>Go to Start</span>
+      <div class="key-capture" id="capGoStart" data-action="goStart">Fn+Shift+↑</div>
+    </div>
+    <div class="shortcut-row">
+      <span>Go to End</span>
+      <div class="key-capture" id="capGoEnd" data-action="goEnd">Fn+Shift+↓</div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-cancel btn-sm" id="modalCancel">Cancel</button>
+      <button class="btn-save   btn-sm" id="modalSave">Save</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════
+// STATE
+// ═══════════════════════════════════════════════════════════════
+const state = {
+  // transport
+  mode: 'stopped',   // 'stopped' | 'recording' | 'playing'
+  // position (1-based bar, 1-based beat)
+  cursorBar:  1,
+  cursorBeat: 1,
+  // session settings (read fresh each action)
+  get bpm()       { return Math.min(300, Math.max(20, parseInt(document.getElementById('bpmInput').value) || 120)); },
+  get beatsPerBar(){ return parseInt(document.getElementById('timeSig').value) || 4; },
+  // recording
+  recordingStartTime: null,   // performance.now() when capture began
+  recordingStartBar:  1,      // global timeline origin (set on first take, reset on full undo)
+  // Time signature map: sorted ascending by startBar, first entry's startBar
+  // always equals recordingStartBar. Supports mid-song meter changes —
+  // e.g. [{startBar:1,beatsPerBar:4},{startBar:21,beatsPerBar:3},{startBar:23,beatsPerBar:4}].
+  meterMap: [{ startBar: 1, beatsPerBar: 4 }],
+  events: [],                 // { deltaBeats, msg, takeId } — tempo-independent, sorted ascending
+  currentTakeId:     0,       // increments each record press
+  currentTakeOffset: 0,       // beats from global origin to current take's bar 1
+  preTakeBarStack:   [],      // stack of cursor bars, one per take (push on record, pop on undo)
+  // playback
+  playbackStartTime:        null,
+  playbackRealStartTime:    null,
+  playbackStartOffsetBeats: 0,
+  playbackTimer:            null,
+  // metronome
+  metroTimer:  null,
+  metroBeat:   0,             // current beat index (0-based within bar)
+  metroBar:    1,             // current bar number
+  metroNextTime: 0,           // scheduled next tick (performance.now)
+  // recording timeline anchors (set in startRecording)
+  recordingRealStartTime:    0,
+  recordingStartOffsetBeats: 0,
+  // recording info
+  hasTake: false,
+  takeEventCount: 0,
+  dirty: false,   // true when there are unsaved changes since last save/load
+  // MIDI
+  jzzReady: false,
+  midiInput:  null,
+  midiOutput: null,
+};
+
+// Undo/redo stacks — each entry is a full state snapshot:
+// { events, currentTakeId, recordingStartBar, meterMap, preTakeBarStack, cursorBar }
+let undoStack = [];
+let redoStack = [];
+
+// Shortcut config: stored as { key, code, shift, ctrl, alt, meta }
+let shortcuts = loadShortcuts();
+
+function loadShortcuts() {
+  try {
+    const s = JSON.parse(localStorage.getItem('piano_recorder_shortcuts'));
+    if (s && s.prevBar) return s;
+  } catch(e) {}
+  return {
+    prevBar:  { code: 'ArrowLeft',  shift: true, ctrl: false, alt: false, meta: false },
+    nextBar:  { code: 'ArrowRight', shift: true, ctrl: false, alt: false, meta: false },
+    goStart:  { code: 'ArrowUp',    shift: true, ctrl: false, alt: false, meta: false },
+    goEnd:    { code: 'ArrowDown',  shift: true, ctrl: false, alt: false, meta: false },
+  };
+}
+
+function saveShortcuts() {
+  localStorage.setItem('piano_recorder_shortcuts', JSON.stringify(shortcuts));
+}
+
+// Profiles: named snapshots of the I/O + audio settings in the top bar.
+// Stored as { name: { midiInputName, midiOutputName, echoLiveInput,
+//                      metroVolume, metroComputerAudio, metroMidiClick,
+//                      playbackComputerAudio } }
+let profiles = loadProfiles();
+let currentProfileName = localStorage.getItem('piano_recorder_last_profile') || '';
+
+function loadProfiles() {
+  try {
+    const p = JSON.parse(localStorage.getItem('piano_recorder_profiles'));
+    if (p && typeof p === 'object') return p;
+  } catch(e) {}
+  return {};
+}
+
+function saveProfilesToStorage() {
+  localStorage.setItem('piano_recorder_profiles', JSON.stringify(profiles));
+}
+
+function captureProfileSettings() {
+  return {
+    midiInputName:  midiInputSelect.options[midiInputSelect.selectedIndex]?.textContent || '',
+    midiOutputName: midiOutputSelect.options[midiOutputSelect.selectedIndex]?.textContent || '',
+    echoLiveInput:         echoLiveInput.checked,
+    metroVolume:           metroVolumeSlider.value,
+    metroComputerAudio:    metroComputerAudio.checked,
+    metroMidiClick:        metroMidiClick.checked,
+    playbackComputerAudio: playbackComputerAudio.checked,
+  };
+}
+
+function applyProfileSettings(p) {
+  if (!p) return;
+
+  if (p.midiInputName) {
+    const opt = Array.from(midiInputSelect.options).find(o => o.textContent === p.midiInputName);
+    if (opt) { midiInputSelect.value = opt.value; connectInput(parseInt(opt.value)); }
+  }
+  if (p.midiOutputName) {
+    const opt = Array.from(midiOutputSelect.options).find(o => o.textContent === p.midiOutputName);
+    if (opt) { midiOutputSelect.value = opt.value; connectOutput(parseInt(opt.value)); }
+  }
+
+  echoLiveInput.checked         = !!p.echoLiveInput;
+  metroComputerAudio.checked    = !!p.metroComputerAudio;
+  metroMidiClick.checked        = !!p.metroMidiClick;
+  playbackComputerAudio.checked = !!p.playbackComputerAudio;
+
+  if (p.metroVolume !== undefined) {
+    metroVolumeSlider.value = p.metroVolume;
+    metroVolVal.textContent = metroVolumeSlider.value;
+  }
+}
+
+function populateProfileSelect(selectName) {
+  const names = Object.keys(profiles).sort((a, b) => a.localeCompare(b));
+  profileSelect.innerHTML = '<option value="">-- No profile --</option>';
+  names.forEach(name => {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name;
+    profileSelect.appendChild(opt);
+  });
+  profileSelect.value = names.includes(selectName) ? selectName : '';
+  currentProfileName = profileSelect.value;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// DOM REFS
+// ═══════════════════════════════════════════════════════════════
+const $ = id => document.getElementById(id);
+const errorBanner      = $('errorBanner');
+const posBar           = $('posBar');
+const posBeat          = $('posBeat');
+const statusDisplay    = $('statusDisplay');
+const btnRecord        = $('btnRecord');
+const btnPlay          = $('btnPlay');
+const btnStop          = $('btnStop');
+const btnUndo          = $('btnUndo');
+const btnExport        = $('btnExport');
+const takeInfo         = $('takeInfo');
+const midiInputSelect  = $('midiInputSelect');
+const midiOutputSelect = $('midiOutputSelect');
+const profileSelect    = $('profileSelect');
+const metroVolumeSlider= $('metroVolume');
+const metroVolVal      = $('metroVolVal');
+const metroComputerAudio = $('metroComputerAudio');
+const metroMidiClick = $('metroMidiClick');
+const playbackComputerAudio = $('playbackComputerAudio');
+const echoLiveInput = $('echoLiveInput');
+
+// ═══════════════════════════════════════════════════════════════
+// HELPERS
+// ═══════════════════════════════════════════════════════════════
+function msPerBeat() { return 60000 / state.bpm; }
+function msPerBar()  { return msPerBeat() * state.beatsPerBar; }
+
+function totalRecordingBeats() {
+  if (!state.hasTake || state.events.length === 0) return 0;
+  return state.events[state.events.length - 1].deltaBeats;
+}
+
+function totalRecordingBars() {
+  const { bar } = barBeatFromBeats(totalRecordingBeats());
+  return Math.max(0, bar - state.recordingStartBar + 1);
+}
+
+// ── TIME SIGNATURE MAP ──
+// state.meterMap: sorted ascending by startBar, segments cover
+// [startBar, nextSegment.startBar) beats-per-bar each. Invariant: no two
+// adjacent segments share the same beatsPerBar (auto-merged by setMeterAt).
+
+// beatsPerBar in effect at a given bar (>= recordingStartBar)
+function bpbAtBar(bar) {
+  const map = state.meterMap;
+  let bpb = map[0].beatsPerBar;
+  for (const seg of map) {
+    if (seg.startBar > bar) break;
+    bpb = seg.beatsPerBar;
+  }
+  return bpb;
+}
+
+// Cumulative beats from recordingStartBar to the start of `bar`, meter-map aware.
+function beatsAtBarStart(bar) {
+  const map = state.meterMap;
+  // Bars before the first segment (e.g. the piano roll's view window can
+  // extend left of the recording origin) extrapolate backward using the
+  // first segment's beatsPerBar, mirroring barBeatFromBeats's backward
+  // branch — otherwise this returns 0 for every such bar instead of a
+  // properly negative offset, desyncing the piano roll's bar grid from
+  // where notes actually render.
+  if (bar <= map[0].startBar) {
+    return (bar - map[0].startBar) * map[0].beatsPerBar;
+  }
+  let beats = 0;
+  for (let i = 0; i < map.length; i++) {
+    const seg = map[i];
+    if (seg.startBar >= bar) break;
+    const segEndBar = (i + 1 < map.length) ? map[i + 1].startBar : bar;
+    const barsInSeg = Math.min(segEndBar, bar) - seg.startBar;
+    beats += barsInSeg * seg.beatsPerBar;
+  }
+  return beats;
+}
+
+// beats offset for a given (bar, beat) pair, meter-map aware.
+function beatsFromBarBeat(bar, beat) {
+  return beatsAtBarStart(bar) + (beat - 1);
+}
+
+// Convert beat offset from recording origin → { bar, beat } display values
+function barBeatFromBeats(beats) {
+  const map = state.meterMap;
+  let bar = state.recordingStartBar;
+  let remaining = beats;
+  for (let i = 0; i < map.length; i++) {
+    const seg = map[i];
+    const segEndBar = (i + 1 < map.length) ? map[i + 1].startBar : Infinity;
+    const barsInSeg = segEndBar - bar;
+    const beatsInSeg = barsInSeg * seg.beatsPerBar;
+    if (remaining < beatsInSeg || segEndBar === Infinity) {
+      const barsAdvanced = Math.floor(remaining / seg.beatsPerBar);
+      // Floored modulo (not JS's remainder op) so beats before the recording
+      // origin — a negative `remaining` — still map to a valid 1-based beat
+      // instead of beat 0. Also floors any fractional part (e.g. mid-beat
+      // playback position) down to the current whole beat for display.
+      const beatInBar = Math.floor(((remaining % seg.beatsPerBar) + seg.beatsPerBar) % seg.beatsPerBar);
+      return { bar: bar + barsAdvanced, beat: beatInBar + 1 };
+    }
+    remaining -= beatsInSeg;
+    bar = segEndBar;
+  }
+  // unreachable — last segment always has segEndBar === Infinity
+  return { bar, beat: 1 };
+}
+
+// Insert/mutate a meter change starting at `bar`. Splits the containing
+// segment if `bar` falls inside it, or mutates in place if `bar` already
+// starts a segment. Merges adjacent segments that end up with equal bpb.
+function setMeterAt(bar, newBpb) {
+  undoStack.push(currentSnapshot());
+  redoStack = [];
+
+  const map = state.meterMap;
+
+  // No recording timeline anchored yet (never recorded, and not currently
+  // recording — hasTake itself only flips true once Stop is pressed, so it
+  // can't be used alone here) — just replace the single default segment.
+  if (!state.hasTake && state.mode !== 'recording') {
+    state.meterMap = [{ startBar: 1, beatsPerBar: newBpb }];
+    return;
+  }
+
+  if (bar <= state.recordingStartBar) {
+    map[0].beatsPerBar = newBpb;
+  } else {
+    let idx = map.length - 1;
+    for (let i = 0; i < map.length; i++) {
+      if (map[i].startBar > bar) { idx = i - 1; break; }
+    }
+    if (map[idx].startBar === bar) {
+      map[idx].beatsPerBar = newBpb;
+    } else {
+      map.splice(idx + 1, 0, { startBar: bar, beatsPerBar: newBpb });
+    }
+  }
+
+  // Merge pass: drop any segment whose bpb equals its predecessor's.
+  for (let i = map.length - 1; i > 0; i--) {
+    if (map[i].beatsPerBar === map[i - 1].beatsPerBar) map.splice(i, 1);
+  }
+}
+
+function updatePositionDisplay(bar, beat) {
+  posBar.textContent  = bar;
+  posBeat.textContent = beat;
+}
+
+function setStatus(msg, cls) {
+  statusDisplay.textContent = msg;
+  statusDisplay.className = 'status-display' + (cls ? ' ' + cls : '');
+}
+
+function updateTakeInfo() {
+  if (!state.hasTake) {
+    takeInfo.textContent = 'No recording';
+  } else {
+    const bars = totalRecordingBars();
+    takeInfo.textContent = `${state.currentTakeId} take${state.currentTakeId !== 1 ? 's' : ''} · ${state.events.length} events · ~${bars} bar${bars !== 1 ? 's' : ''}`;
+  }
+}
+
+function showError(msg) {
+  errorBanner.textContent = msg;
+  errorBanner.classList.add('visible');
+}
+
+// ═══════════════════════════════════════════════════════════════
+// MIDI OUTPUT
+// ═══════════════════════════════════════════════════════════════
+function midiSend(msgArray) {
+  if (!state.midiOutput) return;
+  try { state.midiOutput.send(msgArray); } catch(e) {}
+}
+
+// ═══════════════════════════════════════════════════════════════
+// COMPUTER AUDIO (Web Audio) — shared engine
+// ═══════════════════════════════════════════════════════════════
+// Lazily-created AudioContext used by both the metronome click and the
+// synth-piano playback options below. This is independent of MIDI entirely —
+// it plays through the Mac's normal audio output (e.g. headset), so it works
+// even when the MIDI-out device (keyboard/VST) doesn't route its own sound
+// to what you're listening on.
+let sharedAudioCtx = null;
+function getSharedAudioCtx() {
+  if (!sharedAudioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    sharedAudioCtx = new Ctx();
+  }
+  if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
+  return sharedAudioCtx;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// METRONOME
+// ═══════════════════════════════════════════════════════════════
+function playMetroClickComputerAudio(beatIndex, vol) {
+  const ctx = getSharedAudioCtx();
+  if (!ctx) return;
+  const accented = beatIndex === 0;
+  const freq = accented ? 1000 : 800;
+  const durationSec = accented ? 0.03 : 0.02;
+  const peakGain = (accented ? vol : vol * 0.7) / 127; // match MIDI accent ratio
+
+  const osc  = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = freq;
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+
+  const now = ctx.currentTime;
+  // Fast attack, short decay — avoids clicks/pops from a hard on/off edge.
+  gain.gain.setValueAtTime(0, now);
+  gain.gain.linearRampToValueAtTime(peakGain, now + 0.002);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+  osc.start(now);
+  osc.stop(now + durationSec + 0.01);
+}
+
+function scheduleMetroBeat(beatIndex) {
+  const vol = parseInt(metroVolumeSlider.value);
+  if (vol <= 0) return;
+
+  if (metroComputerAudio.checked) {
+    playMetroClickComputerAudio(beatIndex, vol);
+  }
+
+  if (!metroMidiClick.checked) return;
+  if (!state.midiOutput) return;
+  const vel = beatIndex === 0 ? vol : Math.round(vol * 0.7);
+  const note = 42; // closed hi-hat
+  midiSend([0x99, note, vel]);
+  setTimeout(() => midiSend([0x89, note, 0]), 30);
+}
+
+function metronomeLoop() {
+  // beatIndex tracks position within the CURRENT bar directly (rather than a
+  // global counter mod bpb) since bpb can now change from bar to bar — a
+  // global-counter modulo would misalign the moment any segment's bpb differs
+  // from the one the counter last wrapped against.
+  const bpb = state.hasTake ? bpbAtBar(state.metroBar) : state.beatsPerBar;
+  const beatIndex = state.metroBeat;
+
+  scheduleMetroBeat(beatIndex);
+
+  // Update bar/beat display on every tick during recording
+  if (state.mode === 'recording') {
+    state.cursorBeat = beatIndex + 1;
+    updatePositionDisplay(state.metroBar, beatIndex + 1);
+  }
+
+  state.metroBeat++;
+  if (state.metroBeat >= bpb) {
+    state.metroBeat = 0;
+    state.metroBar++;
+  }
+
+  const beatLen = msPerBeat();
+  state.metroNextTime += beatLen;
+  const delay = Math.max(0, state.metroNextTime - performance.now());
+
+  state.metroTimer = setTimeout(metronomeLoop, delay);
+}
+
+function startMetronome(fromBar) {
+  stopMetronome();
+  state.metroBar      = fromBar;
+  state.metroBeat     = 0;
+  state.metroNextTime = performance.now() + msPerBeat();
+  // Fire beat 1 click immediately, then let the loop handle beat 2 onward
+  scheduleMetroBeat(0);
+  const bpb = state.hasTake ? bpbAtBar(fromBar) : state.beatsPerBar;
+  state.metroBeat = 1 % bpb; // guard the pathological bpb===1 case (next tick is beat 1 of the NEXT bar)
+  if (state.metroBeat === 0) state.metroBar++;
+  state.metroTimer    = setTimeout(metronomeLoop, msPerBeat());
+}
+
+function stopMetronome() {
+  if (state.metroTimer) { clearTimeout(state.metroTimer); state.metroTimer = null; }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// SYNTH PIANO (Web Audio) — for "play notes through computer audio"
+// ═══════════════════════════════════════════════════════════════
+// Simple polyphonic synth: a couple of detuned oscillators per note
+// (roughly approximating a piano's harmonic richness) through an ADSR-ish
+// gain envelope. Not a substitute for Pianoteq — just enough to make
+// recorded playback audible on the headset independent of MIDI routing.
+const synthVoices = new Map(); // note number -> { oscs, gain }
+
+function noteToFreq(note) {
+  return 440 * Math.pow(2, (note - 69) / 12);
+}
+
+function synthNoteOn(note, velocity) {
+  const ctx = getSharedAudioCtx();
+  if (!ctx) return;
+  synthNoteOff(note); // retrigger cleanly if already sounding
+
+  const freq = noteToFreq(note);
+  const peakGain = Math.min(1, velocity / 127) * 0.5;
+
+  const gain = ctx.createGain();
+  gain.connect(ctx.destination);
+
+  const oscs = [1, 2.01, 0.5].map((ratio, i) => {
+    const osc = ctx.createOscillator();
+    osc.type = i === 0 ? 'triangle' : 'sine';
+    osc.frequency.value = freq * ratio;
+    const oscGain = ctx.createGain();
+    oscGain.gain.value = i === 0 ? 1 : 0.15; // partials quieter than fundamental
+    osc.connect(oscGain);
+    oscGain.connect(gain);
+    osc.start();
+    return osc;
+  });
+
+  const now = ctx.currentTime;
+  // Quick attack, decay toward a lower sustain — piano-ish envelope
+  gain.gain.setValueAtTime(0, now);
+  gain.gain.linearRampToValueAtTime(peakGain, now + 0.005);
+  gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, peakGain * 0.3), now + 0.3);
+
+  synthVoices.set(note, { oscs, gain });
+}
+
+function synthNoteOff(note) {
+  const voice = synthVoices.get(note);
+  if (!voice) return;
+  synthVoices.delete(note);
+
+  const ctx = getSharedAudioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  // Release — fade out then stop oscillators
+  voice.gain.gain.cancelScheduledValues(now);
+  voice.gain.gain.setValueAtTime(voice.gain.gain.value, now);
+  voice.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+  voice.oscs.forEach(osc => osc.stop(now + 0.16));
+}
+
+function synthAllNotesOff() {
+  Array.from(synthVoices.keys()).forEach(synthNoteOff);
+}
+
+// Feed a raw MIDI message ([status, data1, data2]) into the synth piano.
+function synthHandleMidiMsg(msg) {
+  const status = msg[0] & 0xF0;
+  if (status === 0x90 && msg[2] > 0) {
+    synthNoteOn(msg[1], msg[2]);
+  } else if (status === 0x80 || (status === 0x90 && msg[2] === 0)) {
+    synthNoteOff(msg[1]);
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// RECORDING
+// ═══════════════════════════════════════════════════════════════
+function startRecording() {
+  if (state.mode === 'recording') return;
+  stopAll();
+
+  // Snapshot before this take so undo can restore to pre-take state
+  undoStack.push(currentSnapshot());
+  state.preTakeBarStack.push(state.cursorBar);
+  redoStack = []; // new recording invalidates redo history
+
+  // On the very first take, fix the global origin
+  if (!state.hasTake) {
+    state.recordingStartBar      = state.cursorBar;
+    state.meterMap                = [{ startBar: state.cursorBar, beatsPerBar: state.beatsPerBar }];
+    state.events                 = [];
+    state.currentTakeId          = 0;
+  }
+
+  state.currentTakeId++;
+  // Offset in beats from recording origin to where this take starts
+  state.currentTakeOffset = beatsFromBarBeat(state.cursorBar, 1);
+
+  state.mode = 'recording';
+  state.recordingStartTime = performance.now();
+  state.recordingRealStartTime = performance.now();
+  // Beat offset for this take's start (for playhead math, converted to ms on the fly)
+  state.recordingStartOffsetBeats = state.currentTakeOffset;
+
+  updatePositionDisplay(state.cursorBar, 1);
+  setStatus(`Recording take ${state.currentTakeId}…`, 'recording');
+  btnRecord.classList.add('recording');
+
+  startMetronome(state.cursorBar);
+  schedulePlaybackDuringRecording();
+  startRaf();
+}
+
+function handleMidiInput(msg) {
+  const incoming = Array.from(msg);
+
+  // Route to output so keyboard sounds (for "local control off" keyboards
+  // that need this echo to make any sound at all). If the keyboard already
+  // sounds on its own — e.g. it has a direct hardware/USB connection into a
+  // VST — leave this off to avoid double-triggering every note.
+  if (echoLiveInput.checked) midiSend(incoming);
+
+  if (state.mode !== 'recording') return;
+  const now = performance.now();
+  const elapsedBeats = (now - state.recordingStartTime) / msPerBeat();
+  const deltaBeats = elapsedBeats + state.currentTakeOffset;
+  state.events.push({ deltaBeats, msg: incoming, takeId: state.currentTakeId });
+
+  // bar/beat display is driven by metronome tick, not note events
+}
+
+// Play back already-recorded events that fall within this take's time window,
+// so the performer hears what was previously recorded while overdubbing.
+function schedulePlaybackDuringRecording() {
+  if (!state.hasTake || state.events.length === 0) return;
+
+  const recordingId      = state.recordingStartTime;
+  const startOffsetBeats = state.recordingStartOffsetBeats;
+  const eventsToPlay     = state.events.filter(e => e.deltaBeats >= startOffsetBeats);
+  if (eventsToPlay.length === 0) return;
+
+  function fireNext(idx) {
+    if (state.mode !== 'recording' || state.recordingStartTime !== recordingId) return;
+    if (idx >= eventsToPlay.length) return;
+
+    const ev = eventsToPlay[idx];
+    const relativeMs  = (ev.deltaBeats - startOffsetBeats) * msPerBeat();
+    const targetWall  = state.recordingRealStartTime + relativeMs;
+    const delay       = Math.max(0, targetWall - performance.now());
+
+    setTimeout(() => {
+      if (state.mode !== 'recording' || state.recordingStartTime !== recordingId) return;
+      midiSend(ev.msg);
+      fireNext(idx + 1);
+    }, delay);
+  }
+
+  fireNext(0);
+}
+
+function stopRecording() {
+  if (state.mode !== 'recording') return;
+  stopMetronome();
+  allNotesOff();
+
+  state.events.sort((a, b) => a.deltaBeats - b.deltaBeats);
+
+  state.mode = 'stopped';
+  state.hasTake = true;
+  state.dirty = true;
+
+  // return cursor to where this take started (easy re-take workflow)
+  state.cursorBar  = state.preTakeBarStack[state.preTakeBarStack.length - 1] ?? 1;
+  state.cursorBeat = 1;
+  updatePositionDisplay(state.cursorBar, state.cursorBeat);
+
+  btnRecord.classList.remove('recording');
+  setStatus(`Take ${state.currentTakeId} done — ${state.events.length} events total`);
+  updateTakeInfo();
+  noteSegments = computeNoteSegments(state.events);
+  stopRaf();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// PLAYBACK
+// ═══════════════════════════════════════════════════════════════
+function startPlayback() {
+  if (state.mode === 'playing') return;
+  if (!state.hasTake || state.events.length === 0) { setStatus('Nothing to play'); return; }
+  stopAll();
+
+  // Cursor position in beats from recording origin
+  const cursorOffsetBeats = beatsFromBarBeat(state.cursorBar, state.cursorBeat);
+  const startIdx = state.events.findIndex(e => e.deltaBeats >= cursorOffsetBeats);
+  if (startIdx === -1) { setStatus('Cursor past end of recording'); return; }
+
+  state.mode = 'playing';
+  state.playbackStartTime        = performance.now();
+  state.playbackRealStartTime    = performance.now();
+  state.playbackStartOffsetBeats = cursorOffsetBeats;
+
+  btnPlay.classList.add('playing');
+  btnPlay.textContent = '⏸ Pause';
+  setStatus('Playing...', 'playing');
+
+  schedulePlayback(startIdx, cursorOffsetBeats);
+  startRaf();
+}
+
+function schedulePlayback(startIdx, offsetBeats) {
+  const playbackId = state.playbackStartTime;
+
+  function fire(idx) {
+    if (state.mode !== 'playing' || state.playbackStartTime !== playbackId) return;
+    if (idx >= state.events.length) {
+      stopAll();
+      setStatus('Playback finished');
+      return;
+    }
+
+    const ev = state.events[idx];
+    // Convert beats → ms using current BPM at fire time
+    const relativeMs = (ev.deltaBeats - offsetBeats) * msPerBeat();
+    const delay = Math.max(0, state.playbackStartTime + relativeMs - performance.now());
+
+    state.playbackTimer = setTimeout(() => {
+      if (state.mode !== 'playing' || state.playbackStartTime !== playbackId) return;
+
+      midiSend(ev.msg);
+      if (playbackComputerAudio.checked) synthHandleMidiMsg(ev.msg);
+      fire(idx + 1);
+    }, delay);
+  }
+
+  fire(startIdx);
+}
+
+function allNotesOff() {
+  for (let ch = 0; ch < 16; ch++) {
+    midiSend([0xB0 | ch, 123, 0]); // all notes off
+    midiSend([0xB0 | ch, 120, 0]); // all sound off
+  }
+  synthAllNotesOff();
+}
+
+function stopAll() {
+  stopRaf();
+  stopMetronome();
+  if (state.playbackTimer) { clearTimeout(state.playbackTimer); state.playbackTimer = null; }
+  allNotesOff();
+  if (state.mode === 'playing') {
+    btnPlay.classList.remove('playing');
+    btnPlay.textContent = '▶ Play';
+  }
+  if (state.mode === 'recording') {
+    btnRecord.classList.remove('recording');
+  }
+  state.mode = 'stopped';
+}
+
+// ═══════════════════════════════════════════════════════════════
+// UNDO
+// ═══════════════════════════════════════════════════════════════
+function applySnapshot(snap) {
+  state.dirty                = true;
+  state.events               = snap.events.slice();
+  state.currentTakeId        = snap.currentTakeId;
+  state.recordingStartBar    = snap.recordingStartBar;
+  state.meterMap             = snap.meterMap.map(s => ({ ...s }));
+  state.preTakeBarStack      = snap.preTakeBarStack.slice();
+  state.hasTake              = state.events.length > 0;
+  state.cursorBar            = snap.cursorBar;
+  state.cursorBeat           = 1;
+  if (!state.hasTake) {
+    state.currentTakeId        = 0;
+    state.recordingStartBar    = 1;
+    state.meterMap              = [{ startBar: 1, beatsPerBar: state.beatsPerBar }];
+    state.preTakeBarStack      = [];
+  }
+  noteSegments = state.hasTake ? computeNoteSegments(state.events) : [];
+  updatePositionDisplay(state.cursorBar, 1);
+  updateTakeInfo();
+  renderPianoRoll();
+}
+
+function currentSnapshot() {
+  return {
+    events:               state.events.slice(),
+    currentTakeId:        state.currentTakeId,
+    recordingStartBar:    state.recordingStartBar,
+    meterMap:             state.meterMap.map(s => ({ ...s })),
+    preTakeBarStack:      state.preTakeBarStack.slice(),
+    cursorBar:            state.cursorBar,
+  };
+}
+
+function undo() {
+  stopAll();
+  if (undoStack.length === 0) return;
+  redoStack.push(currentSnapshot());
+  const snap = undoStack.pop();
+  applySnapshot(snap);
+  setStatus(state.hasTake
+    ? `Undo — ${state.events.length} events`
+    : 'Undo — all cleared');
+}
+
+function redo() {
+  stopAll();
+  if (redoStack.length === 0) return;
+  undoStack.push(currentSnapshot());
+  const snap = redoStack.pop();
+  applySnapshot(snap);
+  setStatus(`Redo — ${state.events.length} events`);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// TRUNCATE AFTER CURSOR
+// ═══════════════════════════════════════════════════════════════
+function truncateAfterCursor() {
+  stopAll();
+  if (!state.hasTake || state.events.length === 0) return;
+
+  const cursorBeats = beatsFromBarBeat(state.cursorBar, state.cursorBeat);
+
+  const kept = state.events.filter(e => e.deltaBeats < cursorBeats);
+  if (kept.length === state.events.length) {
+    setStatus('Nothing after cursor to delete');
+    return;
+  }
+
+  const removedCount = state.events.length - kept.length;
+
+  undoStack.push(currentSnapshot());
+  redoStack = [];
+
+  state.dirty   = true;
+  state.events  = kept;
+  state.hasTake = kept.length > 0;
+  // Drop meter-map segments that started after the cursor — they described
+  // bars that no longer exist. Keep a segment starting exactly at the cursor
+  // bar since events at that bar itself may still remain.
+  state.meterMap = state.meterMap.filter(seg => seg.startBar <= state.cursorBar);
+  if (!state.hasTake) {
+    state.currentTakeId        = 0;
+    state.recordingStartBar    = 1;
+    state.meterMap              = [{ startBar: 1, beatsPerBar: state.beatsPerBar }];
+    state.preTakeBarStack      = [];
+  }
+
+  noteSegments = state.hasTake ? computeNoteSegments(state.events) : [];
+  updatePositionDisplay(state.cursorBar, state.cursorBeat);
+  updateTakeInfo();
+  renderPianoRoll();
+  setStatus(`Deleted ${removedCount} event${removedCount !== 1 ? 's' : ''} after bar ${state.cursorBar}`);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// NAVIGATION
+// ═══════════════════════════════════════════════════════════════
+function navPrevBar() {
+  stopAll();
+  state.cursorBar  = Math.max(1, state.cursorBar - 1);
+  state.cursorBeat = 1;
+  updatePositionDisplay(state.cursorBar, state.cursorBeat);
+  setStatus(`Bar ${state.cursorBar}`);
+  renderPianoRoll();
+}
+
+function navNextBar() {
+  stopAll();
+  const maxBar = state.hasTake ? (state.recordingStartBar + totalRecordingBars()) : state.cursorBar + 1;
+  state.cursorBar  = Math.min(maxBar, state.cursorBar + 1);
+  state.cursorBeat = 1;
+  updatePositionDisplay(state.cursorBar, state.cursorBeat);
+  setStatus(`Bar ${state.cursorBar}`);
+  renderPianoRoll();
+}
+
+function navGoStart() {
+  stopAll();
+  state.cursorBar  = state.hasTake ? state.recordingStartBar : 1;
+  state.cursorBeat = 1;
+  updatePositionDisplay(state.cursorBar, state.cursorBeat);
+  setStatus(`Bar ${state.cursorBar}`);
+  renderPianoRoll();
+}
+
+function navGoEnd() {
+  stopAll();
+  if (!state.hasTake) return;
+  const { bar } = barBeatFromBeats(totalRecordingBeats());
+  state.cursorBar  = bar;
+  state.cursorBeat = 1;
+  updatePositionDisplay(state.cursorBar, state.cursorBeat);
+  setStatus(`End — Bar ${state.cursorBar}`);
+  renderPianoRoll();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// CC64 CLEANUP
+// ═══════════════════════════════════════════════════════════════
+function cleanCC64(events) {
+  return events.filter(ev => {
+    const msg = ev.msg;
+    // CC message: status byte 0xBn (176-191), controller 64
+    if ((msg[0] & 0xF0) === 0xB0 && msg[1] === 64) {
+      const val = msg[2];
+      return val === 0 || val === 127;
+    }
+    return true;
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════
+// MIDI EXPORT
+// ═══════════════════════════════════════════════════════════════
+async function exportMidi() {
+  if (!state.hasTake || state.events.length === 0) {
+    setStatus('Nothing to export');
+    return;
+  }
+
+  const cleaned = cleanCC64(state.events);
+  const PPQ = 480;
+  const bpm = state.bpm;
+
+  // Time signature — recorded pulses are always quarter-note length
+  // (msPerBeat), but a 6-beat bar notates each pulse as an eighth note, so
+  // its exported denominator is 8 and ticks-per-pulse is halved to match.
+  // Since this now varies per meter-map segment, ticks accumulate piecewise
+  // across segment boundaries rather than via one global multiply.
+  function denomForBpb(bpb) { return bpb === 6 ? 8 : 4; }
+  function ticksPerPulseForBpb(bpb) { return PPQ * 4 / denomForBpb(bpb); }
+
+  // Tempo meta-event is always "microseconds per PPQ quarter note" by SMF
+  // spec, independent of time signature. Since ticksPerPulse differs from
+  // PPQ for compound (6-beat) segments, usPerBeat must be scaled per segment
+  // so a recorded pulse keeps the same real-world duration (60000/bpm ms)
+  // regardless of which denominator it's notated with — same reasoning the
+  // original single-meter code used, just now per segment instead of global.
+  function usPerBeatForBpb(bpb) {
+    return Math.round((60000000 / bpm) * (PPQ / ticksPerPulseForBpb(bpb)));
+  }
+
+  // Precompute each segment's starting beat (meter-map aware) and starting
+  // tick (accumulated using each prior segment's own ticksPerPulse), so a
+  // pulse's absolute tick can be found by locating its segment and scaling
+  // only the remainder within that segment.
+  const segStarts = state.meterMap.map(seg => ({
+    ...seg,
+    startBeats: beatsAtBarStart(seg.startBar),
+  }));
+  let acc = 0;
+  for (let i = 0; i < segStarts.length; i++) {
+    segStarts[i].startTick = acc;
+    const segBeats = (i + 1 < segStarts.length)
+      ? segStarts[i + 1].startBeats - segStarts[i].startBeats
+      : Infinity;
+    if (segBeats !== Infinity) acc += segBeats * ticksPerPulseForBpb(segStarts[i].beatsPerBar);
+  }
+
+  function tickForDeltaBeats(deltaBeats) {
+    let seg = segStarts[0];
+    for (const s of segStarts) {
+      if (s.startBeats > deltaBeats) break;
+      seg = s;
+    }
+    return Math.round(seg.startTick + (deltaBeats - seg.startBeats) * ticksPerPulseForBpb(seg.beatsPerBar));
+  }
+
+  // Build SMF Type 0
+  const smf = new JZZ.MIDI.SMF(0, PPQ);
+  const trk = new JZZ.MIDI.SMF.MTrk();
+  smf.push(trk);
+
+  // One tempo + time-signature meta-event pair per meter-map segment, at its
+  // start tick (tempo must change alongside denominator so real-world pulse
+  // duration stays constant across a meter change).
+  for (const seg of segStarts) {
+    trk.add(seg.startTick, JZZ.MIDI.smfTempo(usPerBeatForBpb(seg.beatsPerBar)));
+    trk.add(seg.startTick, JZZ.MIDI.smfTimeSignature(seg.beatsPerBar, denomForBpb(seg.beatsPerBar), 24, 8));
+  }
+
+  // Add events — trk.add() takes absolute ticks
+  let lastTick = 0;
+  for (const ev of cleaned) {
+    const tick = tickForDeltaBeats(ev.deltaBeats);
+    const msg = ev.msg;
+
+    let midiMsg;
+    const status = msg[0] & 0xF0;
+    const ch = (msg[0] & 0x0F) + 1;
+
+    if (status === 0x90) {
+      midiMsg = JZZ.MIDI.noteOn(ch, msg[1], msg[2]);
+    } else if (status === 0x80) {
+      midiMsg = JZZ.MIDI.noteOff(ch, msg[1], msg[2]);
+    } else if (status === 0xB0) {
+      midiMsg = JZZ.MIDI.control(ch, msg[1], msg[2]);
+    } else if (status === 0xE0) {
+      midiMsg = JZZ.MIDI.pitchBend(ch, msg[1] | (msg[2] << 7));
+    } else if (status === 0xA0) {
+      midiMsg = JZZ.MIDI.aftertouch(ch, msg[1], msg[2]);
+    } else if (status === 0xD0) {
+      midiMsg = JZZ.MIDI.pressure(ch, msg[1]);
+    } else if (status === 0xC0) {
+      midiMsg = JZZ.MIDI.program(ch, msg[1]);
+    } else {
+      continue;
+    }
+
+    trk.add(tick, midiMsg);
+    if (tick > lastTick) lastTick = tick;
+  }
+
+  // End of track at the last event's tick
+  trk.add(lastTick, JZZ.MIDI.smfEndOfTrack());
+
+  const data = smf.dump();
+  const bytes = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
+  const blob = new Blob([bytes], { type: 'audio/midi' });
+
+  try {
+    const fh = await window.showSaveFilePicker({
+      suggestedName: 'recording.mid',
+      types: [{ description: 'MIDI File', accept: { 'audio/midi': ['.mid'] } }],
+    });
+    const writable = await fh.createWritable();
+    await writable.write(blob);
+    await writable.close();
+    setStatus('Exported MIDI');
+  } catch(e) {
+    if (e.name !== 'AbortError') setStatus('Export failed: ' + e.message);
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// MIDI SETUP (JZZ)
+// ═══════════════════════════════════════════════════════════════
+let jzzEngine = null;
+
+function initMidi() {
+  if (!navigator.requestMIDIAccess && !window.JZZ) {
+    showError('Please open in Google Chrome for MIDI support');
+    return;
+  }
+
+  JZZ().or(function() {
+    showError('Could not initialize Web MIDI. Please open in Google Chrome.');
+  }).and(function() {
+    jzzEngine = this;
+    state.jzzReady = true;
+    populateDevices();
+  });
+}
+
+// preferredInputName/preferredOutputName let a caller (e.g. the device
+// reconnect-after-sleep handler below) ask to restore a specific device by
+// name; they take priority over the active profile's remembered device,
+// which takes priority over the first available device. This is the ONLY
+// place that calls connectInput/connectOutput during enumeration — every
+// caller that used to reconnect a second time itself (by name, after this
+// function already ran) was leaving two listeners on the same physical MIDI
+// port, so every incoming note fired handleMidiInput twice.
+function populateDevices(preferredInputName, preferredOutputName) {
+  if (!jzzEngine) return;
+
+  const info = jzzEngine.info();
+  const inputs  = info.inputs  || [];
+  const outputs = info.outputs || [];
+  const profile = (currentProfileName && profiles[currentProfileName]) ? profiles[currentProfileName] : null;
+  const wantInputName  = preferredInputName  || profile?.midiInputName;
+  const wantOutputName = preferredOutputName || profile?.midiOutputName;
+
+  // Inputs
+  midiInputSelect.innerHTML = '';
+  if (inputs.length === 0) {
+    midiInputSelect.innerHTML = '<option value="">No MIDI devices — plug in and refresh</option>';
+    showError('No MIDI input devices detected — plug in your piano and refresh the page');
+  } else {
+    inputs.forEach((d, i) => {
+      const opt = document.createElement('option');
+      opt.value = i;
+      opt.textContent = d.name;
+      midiInputSelect.appendChild(opt);
+    });
+    let inputIdx = 0;
+    if (wantInputName) {
+      const match = inputs.findIndex(d => d.name === wantInputName);
+      if (match !== -1) inputIdx = match;
+    }
+    midiInputSelect.value = inputIdx;
+    connectInput(inputIdx);
+  }
+
+  // Outputs
+  midiOutputSelect.innerHTML = '';
+  if (outputs.length === 0) {
+    midiOutputSelect.innerHTML = '<option value="">No output — metronome &amp; playback unavailable</option>';
+  } else {
+    outputs.forEach((d, i) => {
+      const opt = document.createElement('option');
+      opt.value = i;
+      opt.textContent = d.name;
+      midiOutputSelect.appendChild(opt);
+    });
+    let outputIdx = 0;
+    if (wantOutputName) {
+      const match = outputs.findIndex(d => d.name === wantOutputName);
+      if (match !== -1) outputIdx = match;
+    }
+    midiOutputSelect.value = outputIdx;
+    connectOutput(outputIdx);
+  }
+
+  // Apply the rest of the active profile's settings (device selection was
+  // already resolved above).
+  if (profile) {
+    echoLiveInput.checked         = !!profile.echoLiveInput;
+    metroComputerAudio.checked    = !!profile.metroComputerAudio;
+    metroMidiClick.checked        = !!profile.metroMidiClick;
+    playbackComputerAudio.checked = !!profile.playbackComputerAudio;
+    if (profile.metroVolume !== undefined) {
+      metroVolumeSlider.value = profile.metroVolume;
+      metroVolVal.textContent = metroVolumeSlider.value;
+    }
+  }
+}
+
+function connectInput(idx) {
+  try {
+    if (state.midiInput) state.midiInput.close();
+    const port = jzzEngine.openMidiIn(idx);
+    port.connect(handleMidiInput);
+    state.midiInput = port;
+  } catch(e) { console.warn('MIDI input connect error', e); }
+}
+
+function connectOutput(idx) {
+  try {
+    if (state.midiOutput) state.midiOutput.close();
+    state.midiOutput = jzzEngine.openMidiOut(idx);
+  } catch(e) { console.warn('MIDI output connect error', e); }
+}
+
+midiInputSelect.addEventListener('change', () => {
+  const idx = midiInputSelect.value;
+  if (idx !== '') connectInput(parseInt(idx));
+});
+
+midiOutputSelect.addEventListener('change', () => {
+  const idx = midiOutputSelect.value;
+  if (idx !== '') connectOutput(parseInt(idx));
+});
+
+// Re-connect after sleep/wake or USB reconnect.
+// We hook into the native Web MIDI onstatechange so we hear device
+// connect/disconnect events that JZZ doesn't surface on its own.
+navigator.requestMIDIAccess && navigator.requestMIDIAccess().then(access => {
+  access.onstatechange = () => {
+    const prevInputName  = midiInputSelect.options[midiInputSelect.selectedIndex]?.textContent;
+    const prevOutputName = midiOutputSelect.options[midiOutputSelect.selectedIndex]?.textContent;
+
+    // Give the OS a moment to fully enumerate the reconnected device.
+    // Pass the previous selection into populateDevices itself rather than
+    // reconnecting again afterward — connecting twice in a row can leave two
+    // listeners on the same physical port, doubling every incoming note.
+    setTimeout(() => {
+      populateDevices(prevInputName, prevOutputName);
+      setStatus('MIDI device reconnected');
+    }, 500);
+  };
+});
+
+// ═══════════════════════════════════════════════════════════════
+// KEYBOARD SHORTCUTS
+// ═══════════════════════════════════════════════════════════════
+function matchesShortcut(e, sc) {
+  return e.code  === sc.code
+      && !!e.shiftKey === !!sc.shift
+      && !!e.ctrlKey  === !!sc.ctrl
+      && !!e.altKey   === !!sc.alt
+      && !!e.metaKey  === !!sc.meta;
+}
+
+document.addEventListener('keydown', e => {
+  // Don't fire shortcuts when typing in inputs
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  // Don't fire when capturing keys in modal
+  if (document.querySelector('.key-capture.capturing')) return;
+
+  // T — tap tempo
+  if (e.code === 'KeyT' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    tap();
+    return;
+  }
+
+  // R — record toggle
+  if (e.code === 'KeyR' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    if (state.mode === 'recording') stopRecording();
+    else startRecording();
+    return;
+  }
+
+  // Space — play/stop toggle
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (state.mode === 'playing') { stopAll(); setStatus('Stopped'); }
+    else if (state.mode === 'recording') { stopRecording(); }
+    else { startPlayback(); }
+    return;
+  }
+
+  // Cmd+Z — undo, Cmd+Shift+Z — redo
+  if (e.code === 'KeyZ' && e.metaKey && !e.shiftKey) {
+    e.preventDefault();
+    undo();
+    return;
+  }
+  if (e.code === 'KeyZ' && e.metaKey && e.shiftKey) {
+    e.preventDefault();
+    redo();
+    return;
+  }
+
+  // Cmd+Backspace — delete all events after cursor
+  if (e.code === 'Backspace' && e.metaKey) {
+    e.preventDefault();
+    truncateAfterCursor();
+    return;
+  }
+
+  // Cmd+S — save
+  if (e.code === 'KeyS' && e.metaKey && !e.shiftKey) {
+    e.preventDefault();
+    saveSession();
+    return;
+  }
+
+  // Navigation shortcuts
+  if (matchesShortcut(e, shortcuts.prevBar))  { e.preventDefault(); navPrevBar(); return; }
+  if (matchesShortcut(e, shortcuts.nextBar))  { e.preventDefault(); navNextBar(); return; }
+  if (matchesShortcut(e, shortcuts.goStart))  { e.preventDefault(); navGoStart(); return; }
+  if (matchesShortcut(e, shortcuts.goEnd))    { e.preventDefault(); navGoEnd();   return; }
+});
+
+// ═══════════════════════════════════════════════════════════════
+// BUTTON CLICK HANDLERS
+// ═══════════════════════════════════════════════════════════════
+btnRecord.addEventListener('click', () => {
+  if (state.mode === 'recording') stopRecording();
+  else startRecording();
+});
+btnPlay.addEventListener('click', () => {
+  if (state.mode === 'playing') { stopAll(); setStatus('Stopped'); }
+  else startPlayback();
+});
+btnStop.addEventListener('click', () => {
+  if (state.mode === 'recording') stopRecording();
+  else { stopAll(); setStatus('Stopped'); }
+});
+btnUndo.addEventListener('click', undo);
+$('btnRedo').addEventListener('click', redo);
+$('btnTruncate').addEventListener('click', truncateAfterCursor);
+btnExport.addEventListener('click', exportMidi);
+
+$('btnPanic').addEventListener('click', () => {
+  allNotesOff();
+  setStatus('Panic — all notes off');
+});
+
+metroVolumeSlider.addEventListener('input', () => {
+  metroVolVal.textContent = metroVolumeSlider.value;
+});
+
+// BPM — apply live on input; Enter blurs (commits visually); blur clamps value
+const bpmInput = $('bpmInput');
+bpmInput.addEventListener('input', () => {
+  const v = parseInt(bpmInput.value);
+  if (v >= 20 && v <= 300) setStatus(`BPM: ${v}`);
+});
+bpmInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); bpmInput.blur(); }
+});
+bpmInput.addEventListener('blur', () => {
+  const v = Math.min(300, Math.max(20, parseInt(bpmInput.value) || 120));
+  bpmInput.value = v;
+  setStatus(`BPM: ${v}`);
+});
+
+// Time signature — a free beats-per-bar count (any positive integer, so a
+// single-beat pickup bar is possible). Changing it live, the same gesture as
+// BPM, inserts a meter change starting at the bar about to be recorded (if
+// currently recording) or at the cursor's bar (otherwise) — it does not
+// retroactively alter a bar already in progress.
+const timeSigInput = $('timeSig');
+timeSigInput.addEventListener('input', () => {
+  const v = parseInt(timeSigInput.value);
+  if (v >= 1) setStatus(`Time signature: ${v}`);
+});
+timeSigInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); timeSigInput.blur(); }
+});
+timeSigInput.addEventListener('blur', () => {
+  const v = Math.min(32, Math.max(1, parseInt(timeSigInput.value) || 4));
+  timeSigInput.value = v;
+  if (state.mode === 'recording') {
+    setMeterAt(state.metroBar + 1, v);
+    setStatus(`Time signature: ${v} starting next bar`);
+  } else {
+    setMeterAt(state.cursorBar, v);
+    setStatus(`Time signature: ${v}`);
+  }
+  renderPianoRoll();
+});
+
+// Tap tempo
+const TAP_RESET_MS = 2000; // reset tap history after 2s of silence
+const TAP_MAX = 8;         // average over last N taps
+let tapTimes = [];
+
+function tap() {
+  const now = performance.now();
+  if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1] > TAP_RESET_MS) {
+    tapTimes = [];
+  }
+  tapTimes.push(now);
+  if (tapTimes.length > TAP_MAX + 1) tapTimes.shift();
+  if (tapTimes.length < 2) { setStatus('Tap again…'); return; }
+
+  const intervals = [];
+  for (let i = 1; i < tapTimes.length; i++) intervals.push(tapTimes[i] - tapTimes[i - 1]);
+  const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+  const bpm = Math.min(300, Math.max(20, Math.round(60000 / avg)));
+  $('bpmInput').value = bpm;
+  setStatus(`Tap tempo: ${bpm} BPM`);
+}
+
+$('btnTap').addEventListener('click', tap);
+
+// ═══════════════════════════════════════════════════════════════
+// SHORTCUT CONFIG MODAL
+// ═══════════════════════════════════════════════════════════════
+const modal       = $('shortcutModal');
+const modalCancel = $('modalCancel');
+const modalSave   = $('modalSave');
+let capturingEl   = null;
+let pendingShortcuts = {};
+
+function shortcutLabel(sc) {
+  const parts = [];
+  if (sc.ctrl)  parts.push('Ctrl');
+  if (sc.alt)   parts.push('Alt');
+  if (sc.shift) parts.push('Shift');
+  if (sc.meta)  parts.push('⌘');
+  const keyLabel = {
+    ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓',
+  }[sc.code] || sc.code.replace('Key','').replace('Digit','');
+  parts.push(keyLabel);
+  return parts.join('+');
+}
+
+function refreshCapButtons() {
+  ['prevBar','nextBar','goStart','goEnd'].forEach(action => {
+    const el = document.getElementById('cap' + action.charAt(0).toUpperCase() + action.slice(1));
+    if (el) el.textContent = shortcutLabel(pendingShortcuts[action]);
+  });
+}
+
+function updateShortcutLegend() {
+  $('kbdPrevBar').textContent = shortcutLabel(shortcuts.prevBar);
+  $('kbdNextBar').textContent = shortcutLabel(shortcuts.nextBar);
+  $('kbdGoStart').textContent = shortcutLabel(shortcuts.goStart);
+  $('kbdGoEnd').textContent   = shortcutLabel(shortcuts.goEnd);
+}
+
+$('configShortcutsBtn').addEventListener('click', () => {
+  pendingShortcuts = JSON.parse(JSON.stringify(shortcuts));
+  refreshCapButtons();
+  modal.classList.add('open');
+});
+
+modalCancel.addEventListener('click', () => {
+  if (capturingEl) { capturingEl.classList.remove('capturing'); capturingEl = null; }
+  modal.classList.remove('open');
+});
+
+modalSave.addEventListener('click', () => {
+  if (capturingEl) { capturingEl.classList.remove('capturing'); capturingEl = null; }
+  shortcuts = pendingShortcuts;
+  saveShortcuts();
+  updateShortcutLegend();
+  modal.classList.remove('open');
+});
+
+document.querySelectorAll('.key-capture').forEach(el => {
+  el.addEventListener('click', () => {
+    if (capturingEl) capturingEl.classList.remove('capturing');
+    capturingEl = el;
+    el.classList.add('capturing');
+    el.textContent = 'Press key combo...';
+  });
+});
+
+document.addEventListener('keydown', e => {
+  if (!capturingEl) return;
+  // Ignore pure modifier keydowns
+  if (['Shift','Control','Alt','Meta'].includes(e.key)) return;
+  e.preventDefault();
+
+  const sc = {
+    code:  e.code,
+    shift: e.shiftKey,
+    ctrl:  e.ctrlKey,
+    alt:   e.altKey,
+    meta:  e.metaKey,
+  };
+
+  const action = capturingEl.dataset.action;
+  pendingShortcuts[action] = sc;
+  capturingEl.textContent = shortcutLabel(sc);
+  capturingEl.classList.remove('capturing');
+  capturingEl = null;
+}, true);
+
+// ═══════════════════════════════════════════════════════════════
+// PIANO ROLL
+// ═══════════════════════════════════════════════════════════════
+const pianoRoll = $('pianoRoll');
+const prCtx     = pianoRoll.getContext('2d');
+let noteSegments = [];
+let rafId = null;
+
+function computeNoteSegments(events) {
+  const segs = [];
+  const open = {};
+  const endBeats = events.length ? events[events.length - 1].deltaBeats : 0;
+  for (const ev of events) {
+    const m   = ev.msg;
+    const st  = m[0] & 0xF0;
+    const key = `${m[0] & 0x0F}_${m[1]}`;
+    if (st === 0x90 && m[2] > 0) {
+      open[key] = { startBeats: ev.deltaBeats, pitch: m[1], vel: m[2] };
+    } else if (st === 0x80 || (st === 0x90 && m[2] === 0)) {
+      if (open[key]) {
+        segs.push({ ...open[key], endBeats: ev.deltaBeats });
+        delete open[key];
+      }
+    }
+  }
+  for (const key in open) segs.push({ ...open[key], endBeats });
+  return segs;
+}
+
+function renderPianoRoll() {
+  const W = pianoRoll.clientWidth;
+  const H = pianoRoll.clientHeight;
+  if (W === 0 || H === 0) return;
+  pianoRoll.width  = W;
+  pianoRoll.height = H;
+
+  const isRecording = state.mode === 'recording';
+  const isPlaying   = state.mode === 'playing';
+  const beatMs = msPerBeat(); // current BPM — display always reflects current tempo
+
+  // background
+  prCtx.fillStyle = '#0d0d14';
+  prCtx.fillRect(0, 0, W, H);
+
+  // Window: a fixed beat-count wide (not bar-count — bars can have different
+  // beatsPerBar now, so sizing the window off whichever bar the playhead
+  // currently sits in would make the zoom level jump every time playback
+  // crosses into a bar with a different beat count, e.g. visibly "stretching"
+  // the whole view for the duration of a 1-beat bar). Nominal 8 bars of 4
+  // beats each — actual bar boundaries are drawn exactly via the meter map
+  // below regardless of this constant, so it only sets the zoom level.
+  const WINDOW_BEATS_NOMINAL_BPB = 4;
+  const WINDOW_BARS = 8;
+  const CURSOR_X    = Math.round(W * 0.5);
+  const windowBeats = WINDOW_BARS * WINDOW_BEATS_NOMINAL_BPB;
+  const beatsPerPx  = windowBeats / W;
+
+  // Playhead in beats from recording origin
+  let cursorBeats;
+  if (isRecording) {
+    cursorBeats = state.recordingStartOffsetBeats
+                + (performance.now() - state.recordingRealStartTime) / beatMs;
+  } else if (isPlaying) {
+    cursorBeats = state.playbackStartOffsetBeats
+                + (performance.now() - state.playbackRealStartTime) / beatMs;
+  } else {
+    cursorBeats = beatsFromBarBeat(state.cursorBar, state.cursorBeat);
+  }
+
+  const viewStartBeats = cursorBeats - CURSOR_X * beatsPerPx;
+  function beatsToX(b) { return (b - viewStartBeats) / beatsPerPx; }
+
+  // pitch helpers
+  const PITCH_MIN = 21, PITCH_MAX = 108;
+  const pitchRange = PITCH_MAX - PITCH_MIN;
+  const noteH = Math.max(2, H / pitchRange);
+  function pitchY(pitch) { return H - ((pitch - PITCH_MIN) / pitchRange) * H - noteH; }
+
+  // beat + bar grid — walk bars via the meter map (bars can have different
+  // beat counts, so lines aren't at a constant beat-modulo anymore) and draw
+  // each bar's internal beat lines using that bar's own beatsPerBar.
+  const firstBeat = Math.floor(viewStartBeats);
+  const lastBeat  = Math.ceil(viewStartBeats + windowBeats);
+  let { bar: gridBar } = barBeatFromBeats(firstBeat);
+  let gridBeats = beatsAtBarStart(gridBar);
+  while (gridBeats <= lastBeat) {
+    const gridBpb = bpbAtBar(gridBar);
+    for (let i = 0; i < gridBpb; i++) {
+      const b = gridBeats + i;
+      if (b < firstBeat || b > lastBeat) continue;
+      const x = Math.round(beatsToX(b));
+      if (x < -2 || x > W + 2) continue;
+      if (i === 0) {
+        prCtx.fillStyle = '#44445a';
+        prCtx.fillRect(x, 0, 2, H);
+        prCtx.fillStyle = '#8888bb';
+        prCtx.font = 'bold 12px monospace';
+        prCtx.fillText(gridBar, x + 4, 14);
+      } else {
+        prCtx.fillStyle = '#1e1e30';
+        prCtx.fillRect(x, 0, 1, H);
+      }
+    }
+    gridBeats += gridBpb;
+    gridBar++;
+  }
+
+  // note segments (all takes) — stored in beats, drawn at current BPM scale
+  for (const seg of noteSegments) {
+    const x1 = beatsToX(seg.startBeats);
+    const x2 = Math.max(x1 + 3, beatsToX(seg.endBeats));
+    if (x2 < 0 || x1 > W) continue;
+    const alpha = 0.55 + (seg.vel / 127) * 0.45;
+    prCtx.fillStyle = `rgba(80,190,90,${alpha.toFixed(2)})`;
+    prCtx.fillRect(x1, pitchY(seg.pitch), x2 - x1, noteH + 1);
+  }
+
+  // live note-on marks for current recording take
+  if (isRecording) {
+    for (const ev of state.events) {
+      if (ev.takeId !== state.currentTakeId) continue;
+      const m = ev.msg;
+      if ((m[0] & 0xF0) === 0x90 && m[2] > 0) {
+        const x = beatsToX(ev.deltaBeats);
+        if (x < 0 || x > W) continue;
+        prCtx.fillStyle = 'rgba(255,100,80,0.9)';
+        prCtx.fillRect(x, pitchY(m[1]), 3, noteH + 1);
+      }
+    }
+  }
+
+  // playhead
+  const playheadX = (isRecording || isPlaying) ? CURSOR_X : Math.round(beatsToX(cursorBeats));
+  prCtx.fillStyle = isRecording ? 'rgba(255,60,60,0.18)' : (isPlaying ? 'rgba(255,255,255,0.12)' : 'rgba(120,120,220,0.12)');
+  prCtx.fillRect(playheadX - 6, 0, 14, H);
+  prCtx.fillStyle = isRecording ? '#ff3333' : (isPlaying ? '#ffffff' : '#9090ee');
+  prCtx.fillRect(playheadX, 0, 3, H);
+  const cursorBarNum = barBeatFromBeats(cursorBeats).bar;
+  prCtx.fillStyle = isRecording ? '#ff6666' : (isPlaying ? '#ffffff' : '#aaaaff');
+  prCtx.font = 'bold 13px monospace';
+  prCtx.fillText(cursorBarNum, playheadX + 5, H - 6);
+}
+
+function startRaf() {
+  if (rafId) return;
+  (function loop() {
+    renderPianoRoll();
+    // Keep bar/beat display in sync during playback via RAF
+    if (state.mode === 'playing') {
+      const beats = state.playbackStartOffsetBeats
+                  + (performance.now() - state.playbackRealStartTime) / msPerBeat();
+      const { bar, beat } = barBeatFromBeats(beats);
+      if (bar !== state.cursorBar || beat !== state.cursorBeat) {
+        state.cursorBar  = bar;
+        state.cursorBeat = beat;
+        updatePositionDisplay(bar, beat);
+      }
+    }
+    rafId = requestAnimationFrame(loop);
+  })();
+}
+
+function stopRaf() {
+  if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+  renderPianoRoll();
+}
+
+window.addEventListener('resize', () => { if (!rafId) renderPianoRoll(); });
+
+// ═══════════════════════════════════════════════════════════════
+// SAVE / LOAD SESSION
+// ═══════════════════════════════════════════════════════════════
+let currentSessionFileHandle = null;
+
+function buildSessionPayload() {
+  return {
+    version:              3,
+    events:               state.events,
+    currentTakeId:        state.currentTakeId,
+    recordingStartBar:    state.recordingStartBar,
+    meterMap:             state.meterMap.map(s => ({ ...s })),
+    // kept for backward compat with old builds of this file: the meter at
+    // bar 1, in case a session saved here is later opened by pre-meterMap code
+    recordingBeatsPerBar: state.meterMap[0].beatsPerBar,
+    cursorBar:            state.cursorBar,
+    cursorBeat:           state.cursorBeat,
+    bpm:                  state.bpm,
+    beatsPerBar:          state.beatsPerBar,
+  };
+}
+
+async function writeToHandle(fh) {
+  const json = JSON.stringify(buildSessionPayload(), null, 2);
+  const writable = await fh.createWritable();
+  await writable.write(json);
+  await writable.close();
+}
+
+async function saveSession() {
+  if (!state.hasTake || state.events.length === 0) { setStatus('Nothing to save'); return; }
+  if (currentSessionFileHandle) {
+    // Already have a file — write directly without opening picker
+    try {
+      await writeToHandle(currentSessionFileHandle);
+      state.dirty = false;
+      setStatus(`Saved — ${state.events.length} events, take ${state.currentTakeId}`);
+    } catch(e) {
+      if (e.name !== 'AbortError') setStatus('Save failed: ' + e.message);
+    }
+  } else {
+    await saveSessionAs();
+  }
+}
+
+async function saveSessionAs() {
+  if (!state.hasTake || state.events.length === 0) { setStatus('Nothing to save'); return; }
+  try {
+    const fh = await window.showSaveFilePicker({
+      suggestedName: 'session.json',
+      types: [{ description: 'Piano Recorder Session', accept: { 'application/json': ['.json'] } }],
+    });
+    await writeToHandle(fh);
+    currentSessionFileHandle = fh;
+    state.dirty = false;
+    setStatus(`Saved — ${state.events.length} events, take ${state.currentTakeId}`);
+  } catch(e) {
+    if (e.name !== 'AbortError') setStatus('Save failed: ' + e.message);
+  }
+}
+
+async function loadSession() {
+  try {
+    const [fh] = await window.showOpenFilePicker({
+      types: [{ description: 'Piano Recorder Session', accept: { 'application/json': ['.json'] } }],
+    });
+    const file = await fh.getFile();
+    const text = await file.text();
+    const p    = JSON.parse(text);
+    if (!p.events || !Array.isArray(p.events)) throw new Error('Invalid session file');
+
+    stopAll();
+    state.events                 = p.events;
+    state.currentTakeId          = p.currentTakeId          ?? 1;
+    state.recordingStartBar      = p.recordingStartBar      ?? 1;
+    // v3+ sessions carry a full meter map; older (v2 and earlier) sessions
+    // only have a flat beats-per-bar scalar — upgrade it to a one-segment map.
+    if (Array.isArray(p.meterMap) && p.meterMap.length) {
+      state.meterMap = p.meterMap.map(s => ({ ...s }));
+    } else {
+      state.meterMap = [{ startBar: state.recordingStartBar, beatsPerBar: p.recordingBeatsPerBar ?? p.beatsPerBar ?? 4 }];
+    }
+    state.cursorBar              = p.cursorBar              ?? 1;
+    state.cursorBeat             = p.cursorBeat             ?? 1;
+    state.hasTake                = state.events.length > 0;
+    // Reconstruct stack with one entry per take, all pointing to loaded cursor position
+    state.preTakeBarStack = Array(state.currentTakeId).fill(state.cursorBar);
+    undoStack = [];
+    redoStack = [];
+    if (p.bpm) $('bpmInput').value = p.bpm;
+    $('timeSig').value = state.hasTake ? bpbAtBar(state.cursorBar) : (p.beatsPerBar ?? 4);
+    currentSessionFileHandle = fh; // subsequent Cmd+S saves back to same file
+    state.dirty = false;
+    noteSegments = computeNoteSegments(state.events);
+    updatePositionDisplay(state.cursorBar, state.cursorBeat);
+    updateTakeInfo();
+    renderPianoRoll();
+    setStatus(`Loaded — ${state.events.length} events, take ${state.currentTakeId}`);
+  } catch(e) {
+    if (e.name !== 'AbortError') setStatus('Load failed: ' + e.message);
+  }
+}
+
+$('btnSave').addEventListener('click', saveSession);
+$('btnSaveAs').addEventListener('click', saveSessionAs);
+$('btnLoad').addEventListener('click', loadSession);
+
+// ═══════════════════════════════════════════════════════════════
+// PROFILES (saved MIDI I/O + audio settings)
+// ═══════════════════════════════════════════════════════════════
+profileSelect.addEventListener('change', () => {
+  currentProfileName = profileSelect.value;
+  localStorage.setItem('piano_recorder_last_profile', currentProfileName);
+  if (currentProfileName && profiles[currentProfileName]) {
+    applyProfileSettings(profiles[currentProfileName]);
+    setStatus(`Profile "${currentProfileName}" loaded`);
+  }
+});
+
+$('btnProfileSave').addEventListener('click', () => {
+  if (!currentProfileName) {
+    setStatus('No profile selected — use Save As… to create one');
+    return;
+  }
+  profiles[currentProfileName] = captureProfileSettings();
+  saveProfilesToStorage();
+  setStatus(`Profile "${currentProfileName}" saved`);
+});
+
+$('btnProfileSaveAs').addEventListener('click', () => {
+  const name = prompt('Profile name:', currentProfileName || '');
+  if (!name) return;
+  profiles[name] = captureProfileSettings();
+  saveProfilesToStorage();
+  populateProfileSelect(name);
+  localStorage.setItem('piano_recorder_last_profile', currentProfileName);
+  setStatus(`Profile "${name}" saved`);
+});
+
+$('btnProfileDelete').addEventListener('click', () => {
+  if (!currentProfileName) return;
+  if (!confirm(`Delete profile "${currentProfileName}"?`)) return;
+  delete profiles[currentProfileName];
+  saveProfilesToStorage();
+  populateProfileSelect('');
+  localStorage.setItem('piano_recorder_last_profile', '');
+  setStatus('Profile deleted');
+});
+
+// Warn before navigating away (back/forward, close tab, reload, etc.) if
+// there's a recorded take that hasn't been saved since its last change —
+// e.g. an accidental Cmd+Left/Right (browser back/forward) instead of the
+// app's Shift+Left/Right bar-navigation shortcut shouldn't silently lose work.
+window.addEventListener('beforeunload', e => {
+  if (!state.dirty) return;
+  e.preventDefault();
+  e.returnValue = ''; // required for the confirmation dialog in Chrome
+});
+
+// ═══════════════════════════════════════════════════════════════
+// INIT
+// ═══════════════════════════════════════════════════════════════
+updatePositionDisplay(state.cursorBar, state.cursorBeat);
+updateTakeInfo();
+updateShortcutLegend();
+populateProfileSelect(currentProfileName);
+initMidi();
+renderPianoRoll();
+</script>
+</body>
+</html>
