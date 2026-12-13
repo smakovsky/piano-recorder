@@ -113,10 +113,12 @@ const ScoreEngine = (() => {
 
   // The bass carries the beat, so it resists being written off it.
   // A bass already moving in this beat may run through it, though.
+  // When both hands strike together, the bass is following the tune.
   const isLow = c => Math.min(...c.notes.map(n => n.pitch)) < 56;
+  const tutti = c => Math.max(...c.notes.map(n => n.pitch)) - Math.min(...c.notes.map(n => n.pitch)) > 16;
   const offBeat = (x, c, grid, running) => {
     if (grid.t || Math.abs(x - Math.round(x)) < EPS) return 0;
-    const low = isLow(c) && !running, half = Math.abs(x * 2 - Math.round(x * 2)) < EPS;
+    const low = isLow(c) && !tutti(c) && !running, half = Math.abs(x * 2 - Math.round(x * 2)) < EPS;
     return low ? (half ? 1 : 3) : .6;
   };
   // Cost of writing two separate attacks at the same moment.
@@ -133,8 +135,8 @@ const ScoreEngine = (() => {
         const next = [];
         for (let s = 0; s <= grid.n; s++) {
           const dev = (p0 - s * step) * ms / sigma;
-          const weak = offBeat(s * step, c, grid, k > 0 && at[k - 1].x > .25 && isLow(at[k - 1].c)) + (k === 0 && s === 0 && before ? together(before.c, c, (p0 - before.x) * ms) : 0);
-          const share = k ? together(at[k - 1].c, c, (p0 - at[k - 1].x) * ms) : 0;
+          const weak = offBeat(s * step, c, grid, k > 0 && at[k - 1].x > .25 && isLow(at[k - 1].c)) + (k === 0 && s === 0 && before ? together(before.c, c, c.t - before.c.t) : 0);
+          const share = k ? together(at[k - 1].c, c, c.t - at[k - 1].c.t) : 0;
           let from = -1, cost = row ? Infinity : 0;
           if (row) for (let p = 0; p <= s; p++) {
             const v = row[p].cost + (p === s ? share : 0);
@@ -154,41 +156,80 @@ const ScoreEngine = (() => {
   function quantizeOnsets(clusters, groups, msPerBeat) {
     const fit = (g, mine, grids, before) => fitGroup(mine.map(c => ({ x: c.on - g.start, c })), g.len, grids, msPerBeat(g.start), 50, before);
     // The attack, if any, that the previous group wrote on this group's first beat.
-    const spill = (prev, pat, start) => prev && pat && prev.mine.length && pat[pat.length - 1] > prev.len - EPS
-      ? { c: prev.mine[prev.mine.length - 1], x: prev.mine[prev.mine.length - 1].on - start } : null;
+    const spill = (prev, pat) => prev && pat && prev.mine.length && pat[pat.length - 1] > prev.len - EPS
+      ? { c: prev.mine[prev.mine.length - 1] } : null;
     let prior = null;
     let i = 0;
     for (const g of groups) {
       g.mine = [];
-      while (i < clusters.length && clusters[i].on < g.start + g.len) g.mine.push(clusters[i++]);
-      g.best = g.mine.length ? fit(g, g.mine, gridsFor(g.len, g.unit), spill(prior, prior && prior.best && prior.best.pat, g.start)) : null;
+      const early = 40 / msPerBeat(g.start);             // a touch before the beat still belongs to it
+      while (i < clusters.length && clusters[i].on < g.start + g.len - early) g.mine.push(clusters[i++]);
+      g.best = g.mine.length ? fit(g, g.mine, gridsFor(g.len, g.unit), spill(prior, prior && prior.best && prior.best.pat)) : null;
+      prior = g;
+    }
+    // Triplets or sixteenths? One beat alone is often unclear, but the notes around it show which
+    // of the two this passage uses. lean > 0: they sit on sixteenths, < 0: on triplets.
+    for (const g of groups) {
+      g.says = 0; if (g.len === 3) continue;
+      const ms = msPerBeat(g.start) * g.len, off = (x, n) => ((x - Math.round(x * n) / n) * ms / 50) ** 2 / 2;
+      for (const c of g.mine) { const x = (c.on - g.start) / g.len; if (Math.abs(x * 2 - Math.round(x * 2)) > .25) g.says += Math.max(-1, Math.min(1, off(x, 3) - off(x, 4))); }
+    }
+    groups.forEach((g, i) => {
+      let sum = 0;
+      for (let k = Math.max(0, i - 32); k < Math.min(groups.length, i + 33); k++) if (k !== i) sum += groups[k].says * Math.exp(-Math.abs(k - i) / 16);
+      g.lean = Math.max(-1.5, Math.min(4, sum));
+    });
+    prior = null;
+    for (const g of groups) {
+      if (g.best) g.best = fit(g, g.mine, gridsFor(g.len, g.unit).map(x => x.t ? { ...x, c: x.c + g.lean } : x), spill(prior, prior && prior.best && prior.best.pat));
       prior = g;
     }
     for (let k = 0; k + 1 < groups.length; k++) {
       const a = groups[k], b = groups[k + 1];
       if (a.len !== 1 || b.len !== 1 || a.bar !== b.bar || a.inBar % 2 || !b.mine.length) continue;
-      const mine = a.mine.concat(b.mine), last = groups[k - 1], p = fit({ start: a.start, len: 2 }, mine, PAIR, spill(last, last && last.best && last.best.pat, a.start));
+      const mine = a.mine.concat(b.mine), last = groups[k - 1], p = fit({ start: a.start, len: 2 }, mine, PAIR.map(x => ({ ...x, c: x.c + Math.max(0, a.lean, b.lean) })), spill(last, last && last.best && last.best.pat));
       if (p.total < (a.best ? a.best.total : 0) + b.best.total - EPS) { groups.splice(k, 2, { ...a, len: 2, mine, best: p }); }
     }
     // Second pass: rhythms that recur in the piece settle close calls.
-    const key = g => g.len + (g.best.grid.t ? 't|' : '|') + g.best.pat.map(x => x.toFixed(4)).join(' ');
+    // Attacks written together count as one, so a spread chord matches the plain rhythm.
+    const shape = pat => pat.filter((x, i) => !i || x > pat[i - 1] + EPS);
+    const key = g => g.len + (g.best.grid.t ? 't|' : '|') + shape(g.best.pat).map(x => x.toFixed(4)).join(' ');
     const seen = new Map(), busy = groups.filter(g => g.best);
-    for (const g of busy) { const k = key(g), e = seen.get(k) || { len: g.len, best: g.best, count: 0 }; e.count++; seen.set(k, e); }
+    for (const x of [.25, .75]) { const p = { len: 1, grid: { n: 4, c: 1.5 }, shape: [0, x] }; seen.set('1|' + p.shape.map(x => x.toFixed(4)).join(' '), p); }
+    for (const g of busy) { seen.set(key(g), { len: g.len, grid: g.best.grid, shape: shape(g.best.pat) }); }
+    // How usual a rhythm is, hand by hand: a steady left hand must not hide the rhythm of the tune.
+    const part = (g, pat, high) => g.len + '|' + shape(pat.filter((_, i) => g.mine[i].notes.some(n => n.pitch >= 60 === high))).map(x => x.toFixed(4)).join(' ');
+    const usual = { true: new Map(), false: new Map() };
+    for (const g of busy) for (const high of [true, false]) { const k = part(g, g.best.pat, high); usual[high].set(k, (usual[high].get(k) || 0) + 1); }
     let was = null, wasPat = null;
     const choice = busy.map(g => {
-      const rivals = [...seen].filter(([, e]) => e.len === g.len && e.best.pat.length === g.best.pat.length);
-      const total = rivals.reduce((a, [, e]) => a + e.count, 0), own = key(g), ms = msPerBeat(g.start);
+      const rivals = [...seen.values()].filter(e => e.len === g.len && e.shape.length <= g.mine.length);
+      const ms = msPerBeat(g.start);
+      const over = was && Math.abs(was.start + was.len - g.start) < EPS ? spill(was, wasPat) : null;
+      const running = g.mine.map((_, i) => i > 0 && g.mine[i - 1].on - g.start > .25 && isLow(g.mine[i - 1]));
+      const hands = g.mine.every(tutti) ? [true, true] : [true, false];   // both hands on the tune: only the tune counts
       let best = null;
-      for (const [k, e] of rivals) {
-        let cost = -1.2 * Math.log((e.count - (k === own ? 1 : 0) + .3) / (total + 1));
-        g.mine.forEach((c, i) => { const dev = (c.on - g.start - e.best.pat[i]) * ms / 50; cost += dev * dev / 2 + offBeat(e.best.pat[i], c, e.best.grid, i > 0 && g.mine[i - 1].on - g.start > .25 && isLow(g.mine[i - 1]));
-          if (i && e.best.pat[i] === e.best.pat[i - 1]) cost += together(g.mine[i - 1], c, (c.on - g.mine[i - 1].on) * ms); });
-        const over = was && Math.abs(was.start + was.len - g.start) < EPS ? spill(was, wasPat, g.start) : null;
-        if (over && e.best.pat[0] < EPS) cost += together(over.c, g.mine[0], (g.mine[0].on - g.start - over.x) * ms);
-        if (!best || cost < best.cost) best = { cost, e };
+      for (const e of rivals) {
+        // Cheapest way to lay the attacks, in order, on every position of this rhythm.
+        let row = null;
+        g.mine.forEach((c, i) => {
+          row = e.shape.map((x, s) => {
+            const dev = (c.on - g.start - x) * ms / 50, here = dev * dev / 2 + offBeat(x, c, e.grid, running[i]);
+            if (!i) return s ? null : { cost: here + (over && x < EPS ? together(over.c, c, c.t - over.c.t) : 0), pat: [x] };
+            const stay = row[s] && row[s].cost + together(g.mine[i - 1], c, c.t - g.mine[i - 1].t), move = s && row[s - 1] ? row[s - 1].cost : Infinity;
+            const from = stay !== null && stay <= move ? row[s] : s ? row[s - 1] : null;
+            return from && { cost: here + (from === row[s] ? stay : move), pat: from.pat.concat(x) };
+          });
+        });
+        const r = row[row.length - 1]; if (!r) continue;
+        const rare = hands.reduce((sum, high) => {
+          const p = part(g, r.pat, high); return sum - Math.log(((usual[high].get(p) || 0) - (p === part(g, g.best.pat, high) ? 1 : 0) + .3) / (busy.length + 1));
+        }, 0);
+        const cost = r.cost + Math.min(.6 * rare, 3) + (e.grid.t ? g.lean || 0 : 0);
+        if (!best || cost < best.cost) best = { cost, grid: e.grid, pat: r.pat };
       }
-      was = g; wasPat = best.e.best.pat;
-      return best.e.best;
+      was = g; wasPat = best.pat;
+      return best;
     });
     busy.forEach((g, i) => { g.grid = choice[i].grid; g.mine.forEach((c, j) => { c.q = g.start + choice[i].pat[j]; }); });
     const merged = new Map();
@@ -197,7 +238,7 @@ const ScoreEngine = (() => {
       if (!merged.has(n.qOn)) merged.set(n.qOn, []);
       merged.get(n.qOn).push(n);
     }
-    for (const g of groups) { delete g.mine; delete g.best; }
+    for (const g of groups) { delete g.mine; delete g.best; delete g.lean; delete g.says; }
     return [...merged].sort((a, b) => a[0] - b[0]).map(([q, ns]) => ({ q, notes: ns.sort((a, b) => a.pitch - b.pitch) }));
   }
 
@@ -228,10 +269,11 @@ const ScoreEngine = (() => {
     { bpb: 3, unit: 4, beats: 3, per: 1, ideal: 660, c: 1.5 },
     { bpb: 6, unit: 8, beats: 2, per: 3, ideal: 950, c: 0 },
   ];
-  // clusters carry .t (ms). Returns [{t, end, meter}] covering the piece.
-  function trackBars(clusters) {
+  const HALF_BAR = { bpb: 2, unit: 4, beats: 2, per: 1 };   // a single short bar inside 4/4
+  // How likely each attack is to begin a bar. Clusters carry .t (ms).
+  function barStrength(clusters) {
     const N = clusters.length, t = clusters.map(c => c.t), low = clusters.map(c => Math.min(...c.notes.map(n => n.pitch)));
-    const strength = clusters.map((c, i) => {
+    return clusters.map((c, i) => {
       let s = .35 * Math.min(c.notes.length, 5), min = true, strict = true;
       for (let j = i - 1; j >= 0 && t[i] - t[j] < 1000; j--) if (low[j] < low[i]) min = false;
       for (let j = i + 1; j < N && t[j] - t[i] < 1000; j++) if (low[j] < low[i]) min = false; else if (low[j] === low[i] && t[j] - t[i] < 700) strict = false;
@@ -245,6 +287,13 @@ const ScoreEngine = (() => {
       if (c.roll !== undefined) s += 2;
       return s;
     });
+  }
+
+  // First, coarse pass: whole bars of steady tempo. It is good at telling 4/4 from 6/8 over a
+  // passage; trackBars then finds the actual beats. Returns [{ t, len, m }].
+  function roughBars(clusters) {
+    const N = clusters.length, t = clusters.map(c => c.t);
+    const strength = barStrength(clusters);
     const fit = (i, j, from, len, m) => {                  // attacks i..j-1 inside a bar [from, from+len)
       let best = Infinity;
       for (const bend of [0, -.06, .06, -.12, .12]) {      // the middle of the bar may lean
@@ -317,41 +366,222 @@ const ScoreEngine = (() => {
     return out;
   }
 
+  // Follow the beat from attack to attack, so that the tempo may change inside a bar.
+  // A step covers 1–4 beats and ends on an attack; a pause may stretch one step.
+  // Returns [{ m, beats: [{ t, per }], holds: [{ a, b, x, y }] }]: bars with the time of every beat.
+  function trackBars(clusters) {
+    const N = clusters.length, t = clusters.map(c => c.t), strength = barStrength(clusters);
+    // In an oom-pah left hand the low notes are the beats: lower than the bass just before and after.
+    const oom = clusters.map((c, i) => {
+      const low = k => Math.min(...clusters[k].notes.map(n => n.pitch)), near = d => {
+        for (let k = i + d; k >= 0 && k < N && Math.abs(t[k] - t[i]) < 700; k += d) if (low(k) < 60) return low(k);
+        return null;
+      };
+      if (low(i) >= 53) return false;
+      const a = near(-1), b = near(1);
+      return a !== null && b !== null && a > low(i) + 2 && b > low(i) + 2;
+    });
+    const GRIDS = { 1: [[1, 0], [2, .4], [4, 1.5], [3, 1.6]], 3: [[3, 0], [6, 1.2]] };
+    // Three attacks an equal distance apart, as in a run, should be written evenly.
+    const even = t.map((_, k) => k > 0 && k + 1 < N && t[k + 1] - t[k - 1] < 700 && Math.abs(Math.log((t[k + 1] - t[k]) / (t[k] - t[k - 1]))) < .13);
+    // Cost of attacks i..j-1 at beat positions pos(k), over `beats` beats of length ms.
+    const fit = (i, j, beats, ms, per, pos) => {
+      let cost = 0, k = i; const written = [];
+      for (let b = 0; b < beats; b++) {
+        const bin = [];
+        for (; k < j; k++) {
+          const x = pos(k) - b; if (x >= 1 && b < beats - 1) break;
+          bin.push(x); if (k > i && (strength[k] > 4 || oom[k]) && Math.abs(x - Math.round(x)) > .12) cost += oom[k] ? 1.5 : 1;
+        }
+        if (!bin.length) { cost += .4; continue; }
+        let g = Infinity, pick = 1;
+        for (const [n, extra] of GRIDS[per]) {
+          let c = extra;
+          for (const x of bin) { const d = (x - Math.round(x * n) / n) * ms / 33; c += Math.min(d * d / 2, 6); }
+          if (c < g) { g = c; pick = n; }
+        }
+        cost += g; for (const x of bin) written.push(b + Math.round(x * pick) / pick);
+      }
+      written.push(j < N ? beats : NaN);
+      for (let x = 1; x + 1 < written.length; x++) if (even[i + x] && Math.abs(written[x + 1] - 2 * written[x] + written[x - 1]) > .01) cost += 1.5;
+      return cost;
+    };
+    // Beats in three or in two, by the majority of the rough bars around each attack.
+    const rough = roughBars(clusters) || [], three = t.map(x => {
+      let i = 0; while (i + 1 < rough.length && rough[i + 1].t <= x) i++;
+      const near = rough.slice(Math.max(0, i - 4), i + 5); return near.length ? near.filter(b => b.m.per === 3).length / near.length : .5;
+    });
+    const square = (x, cap) => Math.min(x * x / 2, cap);
+    const at = Array.from({ length: N }, () => new Map());
+    const add = (j, s) => {
+      const key = s.m.unit * 100 + s.m.bpb * 10 + s.phase, list = at[j].get(key) || [];
+      const near = list.findIndex(o => o.P === s.P || (o.P && s.P && Math.abs(Math.log(o.P / s.P)) < .04));
+      if (near >= 0) { if (list[near].cost <= s.cost) return; list.splice(near, 1); }
+      list.push(s); list.sort((a, b) => a.cost - b.cost); if (list.length > 3) list.pop();
+      at[j].set(key, list);
+    };
+    for (let i = 0; i < Math.min(N, 10); i++) for (const m of METERS) add(i, { cost: i * 2 - strength[i], i, m, phase: 0, P: 0, prev: null });
+    let done = null;
+    for (let i = 0; i < N; i++) {
+      let states = [...at[i].values()].flat();
+      if (!states.length) continue;
+      const floor = Math.min(...states.map(s => s.cost)) + 24;
+      states = states.filter(s => s.cost < floor);
+      const memo = new Map();
+      for (const s of states) {
+        const { m, P } = s, lo = m.ideal * .55, hi = m.ideal * 2;
+        for (let j = i + 1; j < N; j++) {
+          const T = t[j] - t[i]; if (T > 9000) break;
+          let gapAt = -1;
+          for (let k = 1; k <= 4; k++) {
+            const last = j === N - 1;                        // players slow into the final chord
+            const take = (per, cost, hold) => {
+              cost += square(Math.log(per / m.ideal) / .28, 7) * k / m.beats;
+              cost += Math.abs((m.per === 3 ? 1 : 0) - three[i]) * 6 * k / m.beats;
+              if (P) cost += square(Math.log(per / P) / .11, 8) * (last && per > P ? .3 : 1);
+              let phase = s.phase + k, lines = Math.floor(phase / m.beats); phase %= m.beats;
+              const blind = phase ? lines : lines - 1;       // bar lines passed with nothing struck on them
+              if (blind > 0) cost += blind * (BAR + m.c + 2);
+              cost += s.cost;
+              const st = { i: j, m, phase, P: P ? (P + per * k) / (1 + k) : per, prev: s, k, per, hold };
+              if (phase) add(j, { ...st, cost });
+              else {
+                cost += BAR + m.c - strength[j]; add(j, { ...st, cost });
+                for (const o of METERS) if (o !== m) add(j, { ...st, cost: cost + 7, m: o, P: 0 });
+              }
+              if (m.bpb === 4 && phase === 2) add(j, { ...st, cost: cost + BAR + 6 - strength[j], phase: 0, short: true });
+            };
+            const each = T / k;
+            if (each >= lo && each <= hi && (!P || (each > P * .6 && each < P * 1.7))) {
+              const key = m.per + '|' + j + '|' + k;
+              if (!memo.has(key)) memo.set(key, fit(i, j, k, each, m.per, x => (t[x] - t[i]) / each));
+              take(each, memo.get(key), null);
+            }
+            const pause = T - k * P;
+            if (P && pause > .25 * P && pause < 6 * P) {
+              if (gapAt < 0) { gapAt = i; for (let x = i; x < j; x++) if (t[x + 1] - t[x] > t[gapAt + 1] - t[gapAt]) gapAt = x; }
+              if (t[gapAt + 1] - t[gapAt] > pause + .05 * P) {
+                const pos = x => (t[x] - t[i] - (x > gapAt ? pause : 0)) / P;
+                take(P, 6 + 2 * Math.min(1, pause / P) + fit(i, j, k, P, m.per, pos), { a: t[gapAt], b: t[gapAt + 1], x: pos(gapAt), y: pos(gapAt + 1) });
+              }
+            }
+          }
+        }
+        // The last attacks need not end on a beat.
+        const per = P || m.ideal, T = t[N - 1] - t[i];
+        if (T < per * 8) {
+          const k = Math.floor(T / per + .2) + 1, crossed = Math.ceil((s.phase + k) / m.beats) - 1;
+          const cost = s.cost + fit(i, N, k, per, m.per, x => (t[x] - t[i]) / per) + crossed * (BAR + m.c + 2);
+          if (!done || cost < done.cost) done = { cost, s, k, per };
+        }
+      }
+    }
+    if (!done) return null;
+    const path = []; for (let s = done.s; s; s = s.prev) path.unshift(s);
+    // Lay the beats out, then cut them into bars.
+    const bars = []; let bar = null;
+    const beat = (t, per, m) => { if (!bar || bar.beats.length === bar.m.beats) bars.push(bar = { m, beats: [], holds: [] }); bar.beats.push({ t, per }); };
+    const step = (from, m, k, per, T, hold) => {
+      for (let b = 0; b < k; b++) {
+        let x = t[from] + b * (hold ? per : T / k);
+        if (hold && b > hold.x + EPS) x = b >= hold.y - EPS ? x + T - k * per : hold.a + (b - hold.x) / (hold.y - hold.x) * (hold.b - hold.a);
+        beat(x, per, m);
+        if (hold && b <= hold.x + EPS && (b + 1 > hold.x + EPS)) bar.holds.push({ ...hold, beat: bar.beats.length - 1 - b });
+      }
+    };
+    for (let n = 1; n < path.length; n++) {
+      const a = path[n - 1], s = path[n];
+      step(a.i, a.m, s.k, s.per, t[s.i] - t[a.i], s.hold);
+      if (s.short) bar.m = HALF_BAR;
+    }
+    step(done.s.i, done.s.m, done.k, done.per, done.k * done.per, null);
+    while (bar.beats.length < bar.m.beats) { const l = bar.beats[bar.beats.length - 1]; beat(l.t + l.per, l.per); }
+    return bars;
+  }
+
+  // Music that comes back is written the same way. When two bars play the same notes, the one
+  // whose beats fall on attacks more often shows the other where its beats are.
+  function matchRepeats(bars, clusters) {
+    const alike = (a, b) => {
+      const p = new Set(clusters[a].notes.map(n => n.pitch)), q = new Set(clusters[b].notes.map(n => n.pitch));
+      const both = [...p].filter(x => q.has(x)).length; return both / (p.size + q.size - both) >= .6;
+    };
+    const info = bars.map((b, i) => {
+      const end = i + 1 < bars.length ? bars[i + 1].beats[0].t : Infinity, at = [];
+      clusters.forEach((c, k) => { if (c.t >= b.beats[0].t - 1 && c.t < end - 1) at.push(k); });
+      const struck = b.beats.map(x => at.findIndex(k => Math.abs(clusters[k].t - x.t) < 2));
+      return { b, end, at, struck, hits: struck.filter(x => x >= 0).length };
+    });
+    for (const x of info) {
+      let guide = null;
+      for (const y of info) {
+        if (y === x || y.b.m !== x.b.m || x.struck[0] !== 0 || y.struck[0] !== 0 || y.hits <= (guide || x).hits) continue;
+        let n = 0; while (n < x.at.length && n < y.at.length && alike(x.at[n], y.at[n])) n++;
+        if (n >= 5 && n >= x.at.length - 1 && n >= y.at.length - 3) guide = y;
+      }
+      if (!guide || !isFinite(x.end)) continue;
+      const on = guide.struck.map(s => s >= 0 && s < x.at.length ? clusters[x.at[s]].t : null).concat(x.end);
+      for (let i = 0; i < on.length - 1;) {
+        let j = i + 1; while (on[j] === null) j++;
+        for (let k = i; k < j; k++) x.b.beats[k] = { t: on[i] + (on[j] - on[i]) * (k - i) / (j - i), per: (on[j] - on[i]) / (j - i) };
+        i = j;
+      }
+      x.b.holds = [];
+    }
+  }
+
+  // A quick run of evenly played notes keeps its step to the end, even where the beat bends.
+  function straightenRuns(clusters) {
+    const gap = k => clusters[k + 1].t - clusters[k].t;
+    for (let i = 0; i + 1 < clusters.length;) {
+      let j = i + 1, mean = gap(i);
+      while (mean < 260 && j + 1 < clusters.length && Math.abs(gap(j) / mean - 1) < .2) { mean = (clusters[j + 1].t - clusters[i].t) / (j + 1 - i); j++; }
+      if (j - i >= 5) {
+        const played = (clusters[j].on - clusters[i].on) / (j - i);
+        const step = [1 / 2, 1 / 3, 1 / 4, 1 / 6, 1 / 8].find(s => Math.abs(played / s - 1) < .13), from = step && Math.round(clusters[i].on / step) * step;
+        if (step && Math.abs(clusters[i].on - from) < .12) for (let k = i; k <= j; k++) clusters[k].on = from + (k - i) * step;
+      }
+      i = j;
+    }
+  }
+
   // Re-time notes onto tracked bars. Returns a piece in beats of those bars.
   function rebar(notes, clusters, msAt, pedalAt) {
     const tracked = trackBars(clusters);
     if (!tracked) return null;
-    if (clusters[0].t < tracked[0].t - 1) { const f = tracked[0]; tracked.unshift({ t: f.t - f.len, len: f.len, m: f.m }); }
-    const bars = []; let q = 0;
-    for (const b of tracked) { bars.push({ number: bars.length + 1, start: q, bpb: b.m.bpb, unit: b.m.unit, t: b.t, len: b.len }); q += b.m.bpb; }
-    // Let the inside of each bar breathe: bend its middle to where the attacks sit.
-    for (const b of bars) {
-      b.mid = .5; if (b.bpb === 3) continue;
-      const inside = clusters.filter(c => c.t >= b.t - 1 && c.t < b.t + b.len - 1), half = b.bpb / 2;
-      let best = Infinity;
-      for (let e = -.14; e <= .141; e += .02) {
-        const mid = .5 + e; let cost = Math.abs(e) * 22;
-        const groups = b.unit === 8 ? [0, 3] : [0, 1, 2, 3], len = b.unit === 8 ? 3 : 1;
-        for (const g of groups) {
-          const at = inside.map(c => { const x = (c.t - b.t) / b.len; return { c, x: (x < mid ? x / mid * half : half + (x - mid) / (1 - mid) * half) - g }; }).filter(p => p.x >= 0 && p.x < len);
-          if (at.length) cost += fitGroup(at, len, gridsFor(len, b.unit), b.len / b.bpb, 45).total;
-        }
-        if (cost < best - EPS) { best = cost; b.mid = mid; }
-      }
+    matchRepeats(tracked, clusters);
+    while (clusters[0].t < tracked[0].beats[0].t - 1) {
+      const { m, beats: [f] } = tracked[0];
+      tracked.unshift({ m, holds: [], beats: Array.from({ length: m.beats }, (_, b) => ({ t: f.t - (m.beats - b) * f.per, per: f.per })) });
     }
+    const bars = [], marks = []; let q = 0;
+    for (const b of tracked) {
+      const { bpb, unit, beats, per } = b.m;
+      bars.push({ number: bars.length + 1, start: q, bpb, unit, t: b.beats[0].t });
+      b.beats.forEach((x, i) => marks.push({ t: x.t, q: q + i * per, per: x.per / per }));
+      for (const h of b.holds) marks.push({ t: h.a, q: q + (h.beat + h.x) * per, gap: true }, { t: h.b, q: q + (h.beat + h.y) * per, gap: true });
+      q += beats * per;
+    }
+    const last = marks.filter(m => !m.gap).pop(), over = { t: last.t + last.per * (q - last.q), q };
+    bars.forEach((b, i) => { b.len = (i + 1 < bars.length ? bars[i + 1].t : over.t) - b.t; });
+    marks.push(over); marks.sort((a, b) => a.q - b.q || a.t - b.t);
+    const line = marks.filter((m, i) => !i || m.q > marks[i - 1].q + EPS);
     const toBeat = ms => {
-      let b = bars[0]; for (const x of bars) { if (x.t > ms + .5) break; b = x; }
-      const x = (ms - b.t) / b.len, h = b.bpb / 2;
-      return b.start + (x < b.mid ? x / b.mid * h : h + (x - b.mid) / (1 - b.mid) * h);
+      let i = 0; while (i + 2 < line.length && line[i + 1].t <= ms + .5) i++;
+      const a = line[i], b = line[i + 1];
+      return a.q + (ms - a.t) / (b.t - a.t) * (b.q - a.q);
     };
+    const beats = marks.filter(m => m.per);
+    const pulse = q => { let p = beats[0]; for (const b of beats) { if (b.q > q + EPS) break; p = b; } return p.per; };
     const pedal = new Map(notes.map(n => [n.id, pedalAt(n.off)]));
     for (const n of notes) { n.on = toBeat(msAt(n.on)); n.off = Math.max(n.on + .02, toBeat(msAt(n.off))); n.pedalled = pedal.get(n.id); }
     const barAt = q => { let b = bars[0]; for (const x of bars) { if (x.start > q + EPS) break; b = x; } return b; };
-    return { bars, msPerBeat: q => { const b = barAt(q); return b.len / b.bpb; }, toBeat };
+    return { bars, pulse, msPerBeat: q => { const b = barAt(q); return b.len / b.bpb; }, toBeat };
   }
 
   // Beam search over "how many of the lowest notes go to the left hand".
-  function splitHands(slots, msPerBeat) {
+  // `habit`: left-hand chords counted on an earlier pass; a chord that keeps coming back stays whole.
+  function splitHands(slots, msPerBeat, habit) {
     let beam = [{ cost: 0, L: 48, R: 69, tL: -9, tR: -9, held: [], prev: null, k: 0 }];
     const handCost = (ps, at, last, t, q, ms) => {
       if (!ps.length) return 0;
@@ -377,6 +607,7 @@ const ScoreEngine = (() => {
           if (r.length && r[0] < 55) cost += (55 - r[0]) * .25;
           const idle = !l.length ? 'L' : !r.length ? 'R' : null;
           if (s.notes.length > 1 && idle) cost += held.some(h => h.h === idle) ? .75 : 1.5;   // two hands are usually both busy
+          if (habit && l.length > 1) cost -= Math.min(2, .4 * (habit.get(l.join()) || 0));
           const mean = a => (a[0] + a[a.length - 1]) / 2;
           next.push({ cost, L: l.length ? mean(l) : b.L, R: r.length ? mean(r) : b.R,
             tL: l.length ? s.q : b.tL, tR: r.length ? s.q : b.tR, prev: b, k,
@@ -482,7 +713,7 @@ const ScoreEngine = (() => {
 
   // opts: { bars: [{start, bpb, unit}], msPerBeat(beat), msAt(beat), pedalAt(beat), follow: 'auto'|'metronome'|'playing' }
   function transcribe(notes, opts) {
-    let { bars, msPerBeat } = opts, tracked = false, scoreBeat = q => q;
+    let { bars, msPerBeat } = opts, pulse = msPerBeat, tracked = false, scoreBeat = q => q;
     const pedalAt = opts.pedalAt || (() => false), msAt = opts.msAt || (q => q * msPerBeat(0)), follow = opts.follow || 'auto';
     for (const n of notes) n.pedalled = pedalAt(n.off);
     markRolls(notes, msAt);
@@ -492,8 +723,9 @@ const ScoreEngine = (() => {
     if (follow === 'playing' || (follow === 'auto' && lock < .12 && clusters.length > 16)) {
       const r = rebar(notes, clusters, msAt, pedalAt);
       if (r) {
-        ({ bars, msPerBeat } = r); tracked = true; scoreBeat = q => r.toBeat(msAt(q));
+        ({ bars, msPerBeat, pulse } = r); tracked = true; scoreBeat = q => r.toBeat(msAt(q));
         for (const c of clusters) c.on = c.roll !== undefined ? c.notes[0].on : c.notes.reduce((s, n) => s + n.on, 0) / c.notes.length;
+        straightenRuns(clusters);
       }
     }
     // A spare bar catches notes that round up past the last bar line.
@@ -501,13 +733,16 @@ const ScoreEngine = (() => {
     bars = [...bars, { ...z, number: z.number + 1, start: z.start + z.bpb, t: z.t + z.len }];
     const groups = [];
     for (const b of bars) { let s = b.start, k = 0; for (const len of groupsOfBar(b.bpb, b.unit)) { groups.push({ start: s, len, unit: b.unit, bar: b, inBar: k++ }); s += len; } }
-    let slots = quantizeOnsets(clusters, groups.map(g => ({ ...g })), msPerBeat);
+    let slots = quantizeOnsets(clusters, groups.map(g => ({ ...g })), pulse);
     // Players sit slightly ahead of or behind the click. Take that lean out, then decide again.
-    const lean = clusters.map(c => (c.on - c.q) * msPerBeat(c.on));
+    const lean = clusters.map(c => (c.on - c.q) * pulse(c.on));
     const centre = lean.map((_, i) => { const w = lean.slice(Math.max(0, i - 12), i + 13).sort((a, b) => a - b); return Math.max(-60, Math.min(60, w[w.length >> 1])); });
-    clusters.forEach((c, i) => { c.on -= centre[i] / msPerBeat(c.on); });
-    slots = quantizeOnsets(clusters, groups, msPerBeat);
-    splitHands(slots, msPerBeat);
+    clusters.forEach((c, i) => { c.on -= centre[i] / pulse(c.on); });
+    slots = quantizeOnsets(clusters, groups, pulse);
+    splitHands(slots, pulse);
+    const habit = new Map();
+    for (const s of slots) { const k = s.notes.filter(n => n.qHand === 'L').map(n => n.pitch).join(); habit.set(k, (habit.get(k) || 0) + 1); }
+    splitHands(slots, pulse, habit);
     const barEnd = q => { for (const b of bars) if (q < b.start + b.bpb - EPS) return b.start + b.bpb; return q + 1; };
     quantizeLengths(slots, groups, barEnd);
     findKeys(notes, bars);
