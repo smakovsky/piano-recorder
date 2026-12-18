@@ -433,7 +433,7 @@
 
   /* ── PIANO ROLL ── */
   .piano-roll-wrap {
-    height: 180px;
+    height: 280px;
     background: var(--bg);
     border-top: 1px solid var(--border);
     position: relative;
@@ -445,6 +445,74 @@
     display: block;
     width: 100%;
     height: 100%;
+    touch-action: none;
+  }
+
+  .roll-resizer {
+    height: 8px;
+    flex-shrink: 0;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    cursor: ns-resize;
+    touch-action: none;
+  }
+  .roll-resizer::after {
+    content: '';
+    display: block;
+    width: 40px;
+    height: 2px;
+    margin: 2px auto 0;
+    background: var(--text-muted);
+  }
+
+  /* ── NOTE BAR (velocity editing + zoom) ── */
+  .note-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 20px;
+    padding: 8px 20px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    font-size: 14px;
+  }
+  .note-info { display: flex; align-items: center; gap: 12px; min-width: 270px; min-height: 40px; font-variant-numeric: tabular-nums; }
+  .note-vel { font-size: 32px; font-weight: 700; line-height: 1; white-space: nowrap; }
+  .note-vel:empty { display: none; }
+  .note-detail { display: flex; flex-direction: column; gap: 2px; }
+  #noteTitle { font-size: 15px; font-weight: 600; }
+  #noteSub { font-size: 13px; color: #aaa; }
+  .note-group { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .note-group .group-label { color: var(--text-dim); }
+  .note-bar button {
+    height: 32px;
+    padding: 0 10px;
+    font-size: 14px;
+    letter-spacing: 0;
+    text-transform: none;
+    background: var(--surface2);
+    color: var(--text);
+    border: 1px solid var(--border);
+  }
+  .note-bar button:hover:not(:disabled) { background: #2a2a38; }
+  .note-bar button.on { border-color: var(--blue); color: #90caf9; }
+  .note-bar button:focus-visible { outline: 2px solid var(--blue); }
+  .note-bar input[type=number] {
+    width: 72px;
+    height: 32px;
+    padding: 0 6px;
+    font-size: 14px;
+    background: var(--surface2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+  }
+  .note-bar input:disabled { opacity: 0.35; }
+  .note-bar .zoom-group { margin-left: auto; }
+
+  /* Laptop screens: less empty space, so strip and controls fit together */
+  @media (max-height: 900px) {
+    .transport { gap: 10px; padding: 12px 20px; }
   }
 </style>
 </head>
@@ -559,17 +627,67 @@
   <div class="status-display" id="statusDisplay">Ready</div>
 </div>
 
+<!-- NOTE BAR -->
+<div class="note-bar">
+  <div class="note-info" id="noteInfo">
+    <span class="note-vel" id="noteVel"></span>
+    <span class="note-detail"><span id="noteTitle"></span><span id="noteSub"></span></span>
+  </div>
+  <div class="note-group">
+    <span class="group-label">Velocity</span>
+    <button data-vel-pct="-20">−20%</button>
+    <button data-vel-pct="-10">−10%</button>
+    <button data-vel-pct="10">+10%</button>
+    <button data-vel-pct="20">+20%</button>
+  </div>
+  <div class="note-group">
+    <span class="group-label">Change by</span>
+    <input type="number" id="velPct" aria-label="Change velocity by percent" placeholder="±%" min="-99" max="500" title="Any percentage, e.g. 15 or -15, then Enter">
+    <span class="group-label">%</span>
+    <button id="velPctApply">Apply</button>
+  </div>
+  <div class="note-group">
+    <span class="group-label">Set to</span>
+    <input type="number" id="velSet" aria-label="Set velocity to" placeholder="0–127" min="0" max="127" title="Exact velocity for every selected note, then Enter. 0 deletes the note.">
+    <button id="velSetApply">Set</button>
+  </div>
+  <div class="note-group">
+    <span class="group-label">Move</span>
+    <button data-move-ms="-5" aria-label="Move 5 ms earlier" title="5 ms earlier (←), or drag a selected note">◀ 5 ms</button>
+    <button data-move-ms="5" aria-label="Move 5 ms later" title="5 ms later (→), or drag a selected note">5 ms ▶</button>
+  </div>
+  <button id="noteDelete" title="Delete the selected notes (⌫)">Delete</button>
+  <label class="note-group" title="Play a note when you click it or change its velocity">
+    <input type="checkbox" id="auditionNotes" checked> Hear note
+  </label>
+  <label class="note-group" title="Show bar and beat lines. Remembered separately for opened MIDI files and for recordings.">
+    <input type="checkbox" id="barLines"> Bar lines
+  </label>
+  <div class="note-group zoom-group">
+    <span class="group-label">Zoom ↔</span>
+    <button id="zoomOut" aria-label="Zoom out" title="Zoom out (⌘ + scroll, or pinch)">−</button>
+    <button id="zoomIn" aria-label="Zoom in" title="Zoom in (⌘ + scroll, or pinch)">+</button>
+    <button id="zoomFit" title="Show the whole recording">Fit</button>
+    <span class="group-label" style="margin-left:12px">↕</span>
+    <button id="pitchOut" aria-label="Zoom out vertically" title="Lower notes (⌥ + scroll)">−</button>
+    <button id="pitchIn" aria-label="Zoom in vertically" title="Taller notes (⌥ + scroll). Scroll up or down to see the rest.">+</button>
+    <button id="fitPitch" title="Use the full height for the notes that are actually played, instead of all 88 keys">Fit height</button>
+  </div>
+</div>
+
 <!-- PIANO ROLL -->
 <div class="piano-roll-wrap">
   <canvas id="pianoRoll"></canvas>
 </div>
+<div class="roll-resizer" id="rollResizer" title="Drag to change the height of the strip"></div>
 
 <!-- BOTTOM BAR -->
 <div class="bottom-bar">
-  <button class="btn-export"  id="btnExport">Export MIDI</button>
+  <button class="btn-export"  id="btnExport" title="For notation programs: the sustain pedal is reduced to fully up / fully down">Export for Score</button>
+  <button class="btn-export"  id="btnExportPerf" title="Keeps the performance as it is: only the notes you edited change">Export Performance</button>
   <button class="btn-save"    id="btnSave">Save</button>
   <button class="btn-save-as" id="btnSaveAs">Save As…</button>
-  <button class="btn-load"    id="btnLoad">Load Session</button>
+  <button class="btn-load"    id="btnLoad" title="Open a session (.json) or a MIDI file (.mid)">Open…</button>
   <button class="btn-panic"   id="btnPanic">Panic</button>
   <div class="take-info" id="takeInfo">No recording</div>
 </div>
@@ -583,6 +701,15 @@
   <div class="shortcut-item"><kbd>⌘⇧Z</kbd> Redo</div>
   <div class="shortcut-item"><kbd>⌘S</kbd> Save</div>
   <div class="shortcut-item"><kbd>⌘⌫</kbd> Delete After Cursor</div>
+  <div class="shortcut-item"><kbd>⌘A</kbd> Select All Notes</div>
+  <div class="shortcut-item"><kbd>Esc</kbd> Clear Selection</div>
+  <div class="shortcut-item"><kbd>↑ ↓</kbd> Velocity ±1</div>
+  <div class="shortcut-item"><kbd>⌥↑ ⌥↓</kbd> Velocity ±10</div>
+  <div class="shortcut-item"><kbd>← →</kbd> Move Note 5 ms</div>
+  <div class="shortcut-item"><kbd>⌥← ⌥→</kbd> Move Note 20 ms</div>
+  <div class="shortcut-item"><kbd>⌫</kbd> Delete Note</div>
+  <div class="shortcut-item"><kbd>⌘ scroll</kbd> Zoom ↔</div>
+  <div class="shortcut-item"><kbd>⌥ scroll</kbd> Zoom ↕</div>
   <div class="shortcut-item"><kbd id="kbdPrevBar">Fn+Shift+←</kbd> Prev Bar</div>
   <div class="shortcut-item"><kbd id="kbdNextBar">Fn+Shift+→</kbd> Next Bar</div>
   <div class="shortcut-item"><kbd id="kbdGoStart">Fn+Shift+↑</kbd> Go to Start</div>
@@ -641,7 +768,11 @@ const state = {
   // Tempo map: same shape and rules as meterMap. state.bpm is only the BPM box;
   // all timing goes through tempoMap (see msFromBeats / beatsFromMs).
   tempoMap: [{ startBar: 1, bpm: 120 }],
-  events: [],                 // { deltaBeats, msg, takeId } — tempo-independent, sorted ascending
+  events: [],                 // { deltaBeats, msg, takeId, src? } — tempo-independent, sorted ascending
+  // Opened MIDI file: { name, data } with data = the untouched file, base64.
+  // events[].src is the event's index in it. Export Performance patches this
+  // file instead of writing a new one, so tempo and meter are locked with it.
+  source: null,
   currentTakeId:     0,       // increments each record press
   currentTakeOffset: 0,       // beats from global origin to current take's bar 1
   preTakeBarStack:   [],      // stack of cursor bars, one per take (push on record, pop on undo)
@@ -671,7 +802,8 @@ const state = {
 };
 
 // Undo/redo stacks — each entry is a full state snapshot:
-// { events, currentTakeId, recordingStartBar, meterMap, tempoMap, preTakeBarStack, cursorBar }
+// { events, currentTakeId, recordingStartBar, meterMap, tempoMap, preTakeBarStack, cursorBar, selected }
+// Snapshots share event objects, so edits must replace events, never mutate them.
 let undoStack = [];
 let redoStack = [];
 
@@ -948,6 +1080,9 @@ function bpmAtBar(bar) {
   return bpm;
 }
 
+// Tempos read from MIDI files can be fractional; show at most 2 decimals.
+function shownBpm(bpm) { return Math.round(bpm * 100) / 100; }
+
 // Set the tempo from `bar` up to the next tempo change. Setting it equal to
 // the preceding tempo removes the change.
 function setTempoAt(bar, bpm) {
@@ -1020,7 +1155,7 @@ function resetMapsFromInputs(startBar) {
 function syncInputsToBar(bar) {
   if (!state.hasTake && state.mode !== 'recording') return;
   const active = document.activeElement;
-  if (!bpmEdited && active !== bpmInput) bpmInput.value = bpmAtBar(bar);
+  if (!bpmEdited && active !== bpmInput) bpmInput.value = shownBpm(bpmAtBar(bar));
   if (!meterEdited && active !== timeSigInput && active !== $('beatUnit')) {
     const seg = segAtBar(bar);
     timeSigInput.value  = seg.beatsPerBar;
@@ -1270,12 +1405,15 @@ function startRecording() {
   // Offset in beats from recording origin to where this take starts
   state.currentTakeOffset = beatsFromBarBeat(state.cursorBar, 1);
 
+  if (state.source) state.recordingChannel = mainNoteChannel(state.events);
   state.mode = 'recording';
   state.recordingStartTime = performance.now();
   state.recordingRealStartTime = performance.now();
   // Beat offset for this take's start (for playhead math, converted to ms on the fly)
   state.recordingStartOffsetBeats = state.currentTakeOffset;
 
+  followCursor();
+  updateNoteBar();
   updatePositionDisplay(state.cursorBar, 1);
   setStatus(`Recording take ${state.currentTakeId}…`, 'recording');
   btnRecord.classList.add('recording');
@@ -1297,6 +1435,13 @@ function handleMidiInput(msg) {
   if (state.mode !== 'recording') return;
   const now = performance.now();
   const deltaBeats = recordingBeatsAt(now);
+  if (state.source) {
+    // Adding notes to an opened performance: its pedal and controllers stay as
+    // they are, and new notes join its channel so that pedal applies to them.
+    const kind = incoming[0] & 0xF0;
+    if (kind !== 0x80 && kind !== 0x90) return;
+    incoming[0] = kind | state.recordingChannel;
+  }
   state.events.push({ deltaBeats, msg: incoming, takeId: state.currentTakeId });
 
   // bar/beat display is driven by metronome tick, not note events
@@ -1337,12 +1482,31 @@ function schedulePlaybackDuringRecording() {
   fireNext(0);
 }
 
+// Channel used by most notes
+function mainNoteChannel(events) {
+  const counts = Array(16).fill(0);
+  for (const { msg } of events) if ((msg[0] & 0xF0) === 0x90 && msg[2] > 0) counts[msg[0] & 0x0F]++;
+  return counts.indexOf(Math.max(...counts));
+}
+
+// Release keys still down at the end of the take, so no note hangs in the file
+function closeHeldNotes(deltaBeats) {
+  const held = new Map();
+  for (const ev of state.events) {
+    if (ev.takeId !== state.currentTakeId) continue;
+    const [st, pitch, vel] = ev.msg;
+    if ((st & 0xF0) === 0x90 && vel > 0) held.set(pitch, st & 0x0F); else held.delete(pitch);
+  }
+  for (const [pitch, ch] of held) state.events.push({ deltaBeats, msg: [0x80 | ch, pitch, 64], takeId: state.currentTakeId });
+}
+
 function stopRecording() {
   if (state.mode !== 'recording') return;
   commitPendingEdits();
   stopMetronome();
   allNotesOff();
 
+  if (state.source) closeHeldNotes(recordingBeatsAt(performance.now()));
   state.events.sort((a, b) => a.deltaBeats - b.deltaBeats);
 
   state.mode = 'stopped';
@@ -1357,7 +1521,7 @@ function stopRecording() {
   btnRecord.classList.remove('recording');
   setStatus(`Take ${state.currentTakeId} done — ${state.events.length} events total`);
   updateTakeInfo();
-  noteSegments = computeNoteSegments(state.events);
+  refreshNotes();
   stopRaf();
 }
 
@@ -1379,6 +1543,7 @@ function startPlayback() {
   state.playbackRealStartTime    = performance.now();
   state.playbackStartOffsetBeats = cursorOffsetBeats;
 
+  followCursor();
   btnPlay.classList.add('playing');
   btnPlay.textContent = '⏸ Pause';
   setStatus('Playing...', 'playing');
@@ -1448,6 +1613,7 @@ function stopAll() {
   commitPendingEdits();
   stopRaf();
   stopMetronome();
+  stopAudition();
   if (state.playbackTimer) { clearTimeout(state.playbackTimer); state.playbackTimer = null; }
   allNotesOff();
   if (state.mode === 'playing') {
@@ -1468,9 +1634,13 @@ function applySnapshot(snap) {
   state.meterMap             = snap.meterMap.map(s => ({ ...s }));
   state.tempoMap             = snap.tempoMap.map(s => ({ ...s }));
   state.preTakeBarStack      = snap.preTakeBarStack.slice();
-  state.hasTake              = state.events.length > 0;
-  state.cursorBar            = snap.cursorBar;
-  state.cursorBeat           = 1;
+  state.hasTake              = state.events.length > 0 || !!state.source;
+  // Undoing a note edit leaves the cursor where it is
+  if (!snap.noteEdit) {
+    state.cursorBar          = snap.cursorBar;
+    state.cursorBeat         = 1;
+  }
+  selectedEvents             = new Set(snap.selected);
   if (!state.hasTake) {
     state.currentTakeId        = 0;
     state.recordingStartBar    = 1;
@@ -1481,8 +1651,8 @@ function applySnapshot(snap) {
     resetMapsFromInputs(1);
     state.preTakeBarStack      = [];
   }
-  noteSegments = state.hasTake ? computeNoteSegments(state.events) : [];
-  updatePositionDisplay(state.cursorBar, 1);
+  refreshNotes();
+  updatePositionDisplay(state.cursorBar, state.cursorBeat);
   updateTakeInfo();
   renderPianoRoll();
 }
@@ -1497,15 +1667,17 @@ function currentSnapshot() {
     tempoMap:             state.tempoMap.map(s => ({ ...s })),
     preTakeBarStack:      state.preTakeBarStack.slice(),
     cursorBar:            state.cursorBar,
+    selected:             [...selectedEvents],
   };
 }
 
 function undo() {
   stopAll();
   if (undoStack.length === 0) return;
-  redoStack.push(currentSnapshot());
   const snap = undoStack.pop();
+  redoStack.push({ ...currentSnapshot(), noteEdit: snap.noteEdit });
   applySnapshot(snap);
+  if (snap.noteEdit) { setStatus(`Undo — ${snap.noteEdit}`); return; }
   setStatus(state.hasTake
     ? `Undo — ${state.events.length} events`
     : 'Undo — all cleared');
@@ -1514,9 +1686,10 @@ function undo() {
 function redo() {
   stopAll();
   if (redoStack.length === 0) return;
-  undoStack.push(currentSnapshot());
   const snap = redoStack.pop();
+  undoStack.push({ ...currentSnapshot(), noteEdit: snap.noteEdit });
   applySnapshot(snap);
+  if (snap.noteEdit) { setStatus(`Redo — ${snap.noteEdit}`); return; }
   setStatus(`Redo — ${state.events.length} events`);
 }
 
@@ -1524,6 +1697,7 @@ function redo() {
 // TRUNCATE AFTER CURSOR
 // ═══════════════════════════════════════════════════════════════
 function truncateAfterCursor() {
+  if (state.source) { setStatus('Delete After is off for an opened MIDI file'); return; }
   stopAll();
   if (!state.hasTake || state.events.length === 0) return;
 
@@ -1555,7 +1729,7 @@ function truncateAfterCursor() {
     state.preTakeBarStack      = [];
   }
 
-  noteSegments = state.hasTake ? computeNoteSegments(state.events) : [];
+  refreshNotes();
   updatePositionDisplay(state.cursorBar, state.cursorBeat);
   updateTakeInfo();
   renderPianoRoll();
@@ -1567,6 +1741,7 @@ function truncateAfterCursor() {
 // ═══════════════════════════════════════════════════════════════
 function navPrevBar() {
   stopAll();
+  followCursor();
   state.cursorBar  = Math.max(1, state.cursorBar - 1);
   state.cursorBeat = 1;
   updatePositionDisplay(state.cursorBar, state.cursorBeat);
@@ -1576,6 +1751,7 @@ function navPrevBar() {
 
 function navNextBar() {
   stopAll();
+  followCursor();
   const maxBar = state.hasTake ? (state.recordingStartBar + totalRecordingBars()) : state.cursorBar + 1;
   state.cursorBar  = Math.min(maxBar, state.cursorBar + 1);
   state.cursorBeat = 1;
@@ -1586,6 +1762,7 @@ function navNextBar() {
 
 function navGoStart() {
   stopAll();
+  followCursor();
   state.cursorBar  = state.hasTake ? state.recordingStartBar : 1;
   state.cursorBeat = 1;
   updatePositionDisplay(state.cursorBar, state.cursorBeat);
@@ -1595,6 +1772,7 @@ function navGoStart() {
 
 function navGoEnd() {
   stopAll();
+  followCursor();
   if (!state.hasTake) return;
   const { bar } = barBeatFromBeats(totalRecordingBeats());
   state.cursorBar  = bar;
@@ -1622,13 +1800,10 @@ function cleanCC64(events) {
 // ═══════════════════════════════════════════════════════════════
 // MIDI EXPORT
 // ═══════════════════════════════════════════════════════════════
-async function exportMidi() {
-  if (!state.hasTake || state.events.length === 0) {
-    setStatus('Nothing to export');
-    return;
-  }
-
-  const cleaned = cleanCC64(state.events);
+// allEvents: keep every pedal value and the real channels (performance export
+// of something recorded here). Otherwise the score version.
+function buildMidi(allEvents) {
+  const cleaned = allEvents ? state.events : cleanCC64(state.events);
   const PPQ = 480;
 
   // Time signature — recorded pulses are always one metronome click
@@ -1702,7 +1877,9 @@ async function exportMidi() {
 
     let midiMsg;
     const status = msg[0] & 0xF0;
-    const ch = (msg[0] & 0x0F) + 1;
+    // JZZ channels are 0-based. Scores of recordings have always come out one
+    // channel up, and that output is to stay as it was.
+    const ch = ((msg[0] & 0x0F) + (allEvents || state.source ? 0 : 1)) & 0x0F;
 
     if (status === 0x90) {
       midiMsg = JZZ.MIDI.noteOn(ch, msg[1], msg[2]);
@@ -1732,17 +1909,39 @@ async function exportMidi() {
   const data = smf.dump();
   const bytes = new Uint8Array(data.length);
   for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i);
-  const blob = new Blob([bytes], { type: 'audio/midi' });
+  return bytes;
+}
 
+async function exportScore() {
+  if (!state.hasTake || state.events.length === 0) { setStatus('Nothing to export'); return; }
+  await saveMidiFile(buildMidi(false), 'recording.mid', 'Exported MIDI for score');
+}
+
+async function exportPerformance() {
+  if (!state.hasTake || state.events.length === 0) { setStatus('Nothing to export'); return; }
+  let result;
+  try {
+    result = state.source ? patchSourceMidi()
+      : { bytes: buildMidi(true), report: 'all pedal and other events kept' };
+  } catch(e) {
+    setStatus('Export failed: ' + e.message);
+    return;
+  }
+  // "(edited)" so the suggested name never replaces the original
+  await saveMidiFile(result.bytes, `${sessionName} (edited).mid`, `Exported performance — ${result.report}`);
+}
+
+async function saveMidiFile(bytes, suggestedName, doneMessage) {
+  const blob = new Blob([bytes], { type: 'audio/midi' });
   try {
     const fh = await window.showSaveFilePicker({
-      suggestedName: 'recording.mid',
+      suggestedName,
       types: [{ description: 'MIDI File', accept: { 'audio/midi': ['.mid'] } }],
     });
     const writable = await fh.createWritable();
     await writable.write(blob);
     await writable.close();
-    setStatus('Exported MIDI');
+    setStatus(doneMessage);
   } catch(e) {
     if (e.name !== 'AbortError') setStatus('Export failed: ' + e.message);
   }
@@ -1958,6 +2157,39 @@ document.addEventListener('keydown', e => {
   if (matchesShortcut(e, shortcuts.nextBar))  { e.preventDefault(); navNextBar(); return; }
   if (matchesShortcut(e, shortcuts.goStart))  { e.preventDefault(); navGoStart(); return; }
   if (matchesShortcut(e, shortcuts.goEnd))    { e.preventDefault(); navGoEnd();   return; }
+
+  // Note selection and velocity (after the configurable shortcuts, which win)
+  if (modal.classList.contains('open')) return;
+  if (e.code === 'KeyA' && e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
+    e.preventDefault();
+    if (state.mode !== 'recording') setSelection(noteSegments.map(seg => seg.ev));
+    return;
+  }
+  if (e.code === 'Escape') { setSelection([]); return; }
+  if ((e.code === 'ArrowUp' || e.code === 'ArrowDown') && selectedEvents.size &&
+      !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+    e.preventDefault();
+    const step = (e.altKey ? 10 : 1) * (e.code === 'ArrowUp' ? 1 : -1);
+    // Holding the key down is one undo step
+    const continued = e.repeat && nudgeChanged;
+    const changed = changeVelocity(v => v + step, continued);
+    nudgeChanged = continued || changed;
+    return;
+  }
+  if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && selectedEvents.size &&
+      !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+    e.preventDefault();
+    const step = (e.altKey ? 20 : 5) * (e.code === 'ArrowRight' ? 1 : -1);
+    const continued = e.repeat && nudgeChanged;
+    const changed = moveNotes(step, continued);
+    nudgeChanged = continued || changed;
+    return;
+  }
+  if ((e.code === 'Backspace' || e.code === 'Delete') && selectedEvents.size &&
+      !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    deleteNotes();
+  }
 });
 
 // ═══════════════════════════════════════════════════════════════
@@ -1978,7 +2210,8 @@ btnStop.addEventListener('click', () => {
 btnUndo.addEventListener('click', undo);
 $('btnRedo').addEventListener('click', redo);
 $('btnTruncate').addEventListener('click', truncateAfterCursor);
-btnExport.addEventListener('click', exportMidi);
+btnExport.addEventListener('click', exportScore);
+$('btnExportPerf').addEventListener('click', exportPerformance);
 
 $('btnPanic').addEventListener('click', () => {
   allNotesOff();
@@ -2085,6 +2318,7 @@ const TAP_MAX = 8;         // average over last N taps
 let tapTimes = [];
 
 function tap() {
+  if (state.source) { setStatus('The tempo of an opened MIDI file is locked'); return; }
   const now = performance.now();
   if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1] > TAP_RESET_MS) {
     tapTimes = [];
@@ -2200,6 +2434,7 @@ const prCtx     = pianoRoll.getContext('2d');
 let noteSegments = [];
 let rafId = null;
 
+// { ev: note-on, off: note-off (missing if struck again while held), startBeats, endBeats, pitch, vel }
 function computeNoteSegments(events) {
   const segs = [];
   const open = {};
@@ -2209,10 +2444,12 @@ function computeNoteSegments(events) {
     const st  = m[0] & 0xF0;
     const key = `${m[0] & 0x0F}_${m[1]}`;
     if (st === 0x90 && m[2] > 0) {
-      open[key] = { startBeats: ev.deltaBeats, pitch: m[1], vel: m[2] };
+      // Struck again while still held (overdubs, merged MIDI tracks)
+      if (open[key]) segs.push({ ...open[key], endBeats: ev.deltaBeats });
+      open[key] = { ev, startBeats: ev.deltaBeats, pitch: m[1], vel: m[2] };
     } else if (st === 0x80 || (st === 0x90 && m[2] === 0)) {
       if (open[key]) {
-        segs.push({ ...open[key], endBeats: ev.deltaBeats });
+        segs.push({ ...open[key], endBeats: ev.deltaBeats, off: ev });
         delete open[key];
       }
     }
@@ -2221,12 +2458,146 @@ function computeNoteSegments(events) {
   return segs;
 }
 
+// ── VIEW ──
+const RULER_H = 18;             // bar numbers; clicking here moves the cursor
+const PEDAL_H = 14;             // read-only sustain pedal lane along the bottom
+const MIN_WINDOW_BEATS = 0.25;
+let windowBeats     = 32;       // zoom level: beats visible across the strip
+let viewCenterBeats = null;     // null = the view follows the cursor
+let fitPitch        = localStorage.getItem('piano_recorder_fit_pitch') !== '0';
+// Bar and beat lines: off for opened MIDI performances, on for recordings,
+// until changed; each remembers its own setting.
+function barLinesKey() { return state.source ? 'piano_recorder_bar_lines_midi' : 'piano_recorder_bar_lines'; }
+function showBarLines() { return (localStorage.getItem(barLinesKey()) ?? (state.source ? '0' : '1')) === '1'; }
+let pitchZoom       = 1;        // vertical zoom on top of the fitted range
+let pitchCenter     = null;     // pitch in the middle when zoomed; null = middle of the range
+let pedalEvents     = [];       // { beats, value, ch } for CC64
+let dragMove        = null;     // selected notes being dragged: { downMs, min, max, ms, moved }
+let dragBox         = null;     // selection box: { beats0, y0, beats1, y1, moved, ... }
+
+function followCursor() { viewCenterBeats = null; }
+
+function playheadBeats() {
+  if (state.mode === 'recording') return recordingBeatsAt(performance.now());
+  if (state.mode === 'playing')   return playbackBeatsAt(performance.now());
+  return beatsFromBarBeat(state.cursorBar, state.cursorBeat);
+}
+
+// Beats ↔ x and pitch ↔ y for the strip as it is drawn right now
+function rollView() {
+  const W = pianoRoll.clientWidth, H = pianoRoll.clientHeight;
+  const cursorBeats = playheadBeats();
+  const follow = state.mode !== 'stopped' || viewCenterBeats === null;
+  const beatsPerPx = windowBeats / W;
+  const centerX = Math.round(W * 0.5);
+  const startBeats = (follow ? cursorBeats : viewCenterBeats) - centerX * beatsPerPx;
+
+  let low = 21, high = 108;
+  if (fitPitch && state.mode !== 'recording' && noteSegments.length) {
+    let min = 127, max = 0;
+    for (const seg of noteSegments) {
+      if (seg.pitch < min) min = seg.pitch;
+      if (seg.pitch > max) max = seg.pitch;
+    }
+    const pad = Math.max(2, Math.ceil((23 - (max - min)) / 2)); // at least 2 octaves
+    low = min - pad;
+    high = max + pad;
+  }
+  const bottom = H - (pedalEvents.length ? PEDAL_H : 0);
+  let rows = high - low + 1, top = high + 1; // top edge of the highest visible row
+  if (pitchZoom > 1 && state.mode !== 'recording') { // recording always shows every key
+    const all = rows;
+    rows = all / pitchZoom;
+    const center = pitchCenter === null ? low + all / 2 : pitchCenter;
+    top = Math.min(high + 1, Math.max(low + rows, center + rows / 2));
+  }
+  const rowH = (bottom - RULER_H) / rows;
+  return {
+    W, H, bottom, rows, top, cursorBeats, beatsPerPx, centerX, startBeats, rowH,
+    noteH: Math.max(2, rowH - (rowH > 5 ? 1 : 0)),
+    beatsToX: b => (b - startBeats) / beatsPerPx,
+    xToBeats: x => startBeats + x * beatsPerPx,
+    pitchY:   p => RULER_H + (top - 1 - p) * rowH,
+    yToPitch: y => top - (y - RULER_H) / rowH,
+  };
+}
+
+// Soft = blue, through green and yellow, to loud = red
+function velHue(v) { return Math.round(225 - 220 * v / 127); }
+const VEL_COLORS = Array.from({ length: 128 }, (_, v) =>
+  `hsl(${velHue(v)}, 75%, ${Math.round(58 - 4 * v / 127)}%)`);
+
+function segRect(view, seg) {
+  let { startBeats, endBeats } = seg;
+  if (dragMove && dragMove.ms && selectedEvents.has(seg.ev)) {
+    startBeats = shiftBeats(startBeats, dragMove.ms);
+    endBeats   = shiftBeats(endBeats, dragMove.ms);
+  }
+  const x = view.beatsToX(startBeats);
+  return { x, y: view.pitchY(seg.pitch), w: Math.max(3, view.beatsToX(endBeats) - x), h: view.noteH };
+}
+
+// Velocity next to each selected note, and name + velocity for the note (or the
+// pedal value) under the mouse. Labels sit to the left of the note, so chord
+// notes stay visible; ones that would overlap an earlier label are left out.
+let hover = null; // { ev } or { pedal, x }
+function drawNoteLabels(view) {
+  const FONT = 14, BOX_H = 18, placed = [];
+  prCtx.font = `bold ${FONT}px 'Helvetica Neue', Arial, sans-serif`;
+  const label = (text, right, midY, color) => {
+    const w = prCtx.measureText(text).width + 8;
+    const x = Math.min(view.W - w - 2, Math.max(2, right - w));
+    const y = Math.min(view.H - BOX_H, Math.max(RULER_H, midY - BOX_H / 2));
+    if (placed.some(p => x < p.x + p.w && p.x < x + w && y < p.y + BOX_H && p.y < y + BOX_H)) return;
+    placed.push({ x, y, w });
+    prCtx.fillStyle = 'rgba(10,10,16,0.88)';
+    prCtx.fillRect(x, y, w, BOX_H);
+    prCtx.fillStyle = color;
+    prCtx.fillText(text, x + 4, y + FONT);
+  };
+  const noteLabel = (seg, text, color) => {
+    const r = segRect(view, seg);
+    if (r.x + r.w < 0 || r.x > view.W || r.y + r.h <= RULER_H || r.y >= view.bottom) return;
+    label(text, r.x - 4, r.y + r.h / 2, color);
+  };
+  if (hover && hover.ev && !dragBox && !dragMove) {
+    const seg = noteSegments.find(sg => sg.ev === hover.ev);
+    if (seg) noteLabel(seg, `${noteName(seg.pitch)}  ${seg.vel}`, '#ffffff');
+  } else if (hover && hover.pedal !== undefined) {
+    label(`Pedal ${hover.pedal}`, hover.x, view.H - PEDAL_H - BOX_H / 2 - 2, '#c9b8ff');
+  }
+  if (selectedEvents.size) {
+    for (const seg of noteSegments) {
+      if (selectedEvents.has(seg.ev)) noteLabel(seg, String(seg.vel), `hsl(${velHue(seg.vel)}, 80%, 72%)`);
+    }
+  }
+}
+
+function updateHover(x, y) {
+  const view = rollView();
+  let next = null;
+  if (pedalEvents.length && y >= view.H - PEDAL_H) {
+    const beats = view.xToBeats(x);
+    let value = 0;
+    for (const p of pedalEvents) { if (p.beats > beats) break; value = p.value; }
+    next = { pedal: value, x };
+  } else if (y >= RULER_H) {
+    const seg = noteAt(view, x, y);
+    if (seg) next = { ev: seg.ev };
+  }
+  const changed = JSON.stringify(next) !== JSON.stringify(hover) || (next && next.ev) !== (hover && hover.ev);
+  hover = next;
+  if (changed) redrawRoll();
+}
+
 function renderPianoRoll() {
   const W = pianoRoll.clientWidth;
   const H = pianoRoll.clientHeight;
   if (W === 0 || H === 0) return;
-  pianoRoll.width  = W;
-  pianoRoll.height = H;
+  const dpr = window.devicePixelRatio || 1; // sharp on Retina screens
+  pianoRoll.width  = Math.round(W * dpr);
+  pianoRoll.height = Math.round(H * dpr);
+  prCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
   const isRecording = state.mode === 'recording';
   const isPlaying   = state.mode === 'playing';
@@ -2235,37 +2606,13 @@ function renderPianoRoll() {
   prCtx.fillStyle = '#0d0d14';
   prCtx.fillRect(0, 0, W, H);
 
-  // Window: a fixed beat-count wide (not bar-count — bars can have different
-  // beatsPerBar now, so sizing the window off whichever bar the playhead
-  // currently sits in would make the zoom level jump every time playback
-  // crosses into a bar with a different beat count, e.g. visibly "stretching"
-  // the whole view for the duration of a 1-beat bar). Nominal 8 bars of 4
-  // beats each — actual bar boundaries are drawn exactly via the meter map
-  // below regardless of this constant, so it only sets the zoom level.
-  const WINDOW_BEATS_NOMINAL_BPB = 4;
-  const WINDOW_BARS = 8;
-  const CURSOR_X    = Math.round(W * 0.5);
-  const windowBeats = WINDOW_BARS * WINDOW_BEATS_NOMINAL_BPB;
-  const beatsPerPx  = windowBeats / W;
-
-  // Playhead in beats from recording origin
-  let cursorBeats;
-  if (isRecording) {
-    cursorBeats = recordingBeatsAt(performance.now());
-  } else if (isPlaying) {
-    cursorBeats = playbackBeatsAt(performance.now());
-  } else {
-    cursorBeats = beatsFromBarBeat(state.cursorBar, state.cursorBeat);
-  }
-
-  const viewStartBeats = cursorBeats - CURSOR_X * beatsPerPx;
-  function beatsToX(b) { return (b - viewStartBeats) / beatsPerPx; }
-
-  // pitch helpers
-  const PITCH_MIN = 21, PITCH_MAX = 108;
-  const pitchRange = PITCH_MAX - PITCH_MIN;
-  const noteH = Math.max(2, H / pitchRange);
-  function pitchY(pitch) { return H - ((pitch - PITCH_MIN) / pitchRange) * H - noteH; }
+  // The window is a number of beats wide, not bars: bars can have different
+  // beat counts, so sizing it by bars would make the zoom jump during playback.
+  const view = rollView();
+  const { cursorBeats, beatsToX, pitchY, noteH } = view;
+  const CURSOR_X = view.centerX;
+  const viewStartBeats = view.startBeats;
+  const beatPx = 1 / view.beatsPerPx;
 
   // beat + bar grid — walk bars via the meter map (bars can have different
   // beat counts, so lines aren't at a constant beat-modulo anymore) and draw
@@ -2274,34 +2621,43 @@ function renderPianoRoll() {
   const lastBeat  = Math.ceil(viewStartBeats + windowBeats);
   let { bar: gridBar } = barBeatFromBeats(firstBeat);
   let gridBeats = beatsAtBarStart(gridBar);
+  const gridLines = showBarLines(); // without them, only numbers and ticks in the ruler
+  let barLabelEnd = -Infinity, changeLabelEnd = -Infinity; // skip labels that would overlap
   while (gridBeats <= lastBeat) {
     const gridBpb = bpbAtBar(gridBar);
+    const gridBarPx = gridBpb * beatPx;
     for (let i = 0; i < gridBpb; i++) {
       const b = gridBeats + i;
       if (b < firstBeat || b > lastBeat) continue;
       const x = Math.round(beatsToX(b));
       if (x < -2 || x > W + 2) continue;
       if (i === 0) {
-        prCtx.fillStyle = '#44445a';
-        prCtx.fillRect(x, 0, 2, H);
-        prCtx.fillStyle = '#8888bb';
-        prCtx.font = 'bold 12px monospace';
-        prCtx.fillText(gridBar, x + 4, 14);
+        prCtx.fillStyle = gridBarPx > 24 ? '#44445a' : '#20202e';
+        prCtx.fillRect(x, 0, gridBarPx > 24 ? 2 : 1, gridLines ? H : RULER_H - 4);
+        if (x >= barLabelEnd) {
+          prCtx.fillStyle = '#8888bb';
+          prCtx.font = 'bold 12px monospace';
+          prCtx.fillText(gridBar, x + 4, 13);
+          barLabelEnd = x + 12 + prCtx.measureText(gridBar).width;
+        }
         // label the bars where the time signature or tempo changes
         const bar = gridBar;
         const changesHere = seg => seg.startBar === bar;
-        if (state.hasTake || isRecording) {
+        if (gridLines && (state.hasTake || isRecording) && x >= changeLabelEnd) {
           const labels = [];
           if (state.meterMap.some(changesHere)) {
             const seg = segAtBar(bar);
             labels.push(`${seg.beatsPerBar}/${unitOfSeg(seg)}`);
           }
-          if (state.tempoMap.some(changesHere)) labels.push(`${bpmAtBar(bar)} bpm`);
+          if (state.tempoMap.some(changesHere)) labels.push(`${shownBpm(bpmAtBar(bar))} bpm`);
           prCtx.fillStyle = '#e0b050';
           prCtx.font = '11px monospace';
-          labels.forEach((text, n) => prCtx.fillText(text, x + 4, 28 + n * 13));
+          labels.forEach((text, n) => {
+            prCtx.fillText(text, x + 4, 30 + n * 13);
+            changeLabelEnd = Math.max(changeLabelEnd, x + 12 + prCtx.measureText(text).width);
+          });
         }
-      } else {
+      } else if (gridLines && beatPx >= 5) {
         prCtx.fillStyle = '#1e1e30';
         prCtx.fillRect(x, 0, 1, H);
       }
@@ -2310,14 +2666,73 @@ function renderPianoRoll() {
     gridBar++;
   }
 
+  // sustain pedal lane: the taller the fill, the deeper the pedal
+  if (pedalEvents.length) {
+    prCtx.fillStyle = '#14141e';
+    prCtx.fillRect(0, H - PEDAL_H, W, PEDAL_H);
+    prCtx.fillStyle = '#7e6bb0';
+    for (let i = 0; i < pedalEvents.length; i++) {
+      const { beats, value } = pedalEvents[i];
+      const x1 = beatsToX(beats);
+      const x2 = i + 1 < pedalEvents.length ? beatsToX(pedalEvents[i + 1].beats) : x1 + 2;
+      if (!value || x2 < 0 || x1 > W) continue;
+      const h = Math.max(1, (PEDAL_H - 2) * value / 127);
+      prCtx.fillRect(x1, H - h, x2 - x1, h);
+    }
+  }
+
+  // a faint line under each C, to keep your bearings when zoomed in
+  if (view.rowH >= 6) {
+    prCtx.font = '11px monospace';
+    for (let p = 0; p <= 120; p += 12) {
+      const y = Math.round(pitchY(p) + view.rowH);
+      if (y <= RULER_H || y > view.bottom) continue;
+      prCtx.fillStyle = '#26263a';
+      prCtx.fillRect(0, y, W, 1);
+      prCtx.fillStyle = '#77779a';
+      prCtx.fillText(noteName(p), 4, y - 3);
+    }
+  }
+
+  // notes stay clear of the ruler and the pedal lane
+  prCtx.save();
+  prCtx.beginPath();
+  prCtx.rect(0, RULER_H, W, view.bottom - RULER_H);
+  prCtx.clip();
+
   // note segments (all takes) — stored in beats, so tempo doesn't affect layout
   for (const seg of noteSegments) {
-    const x1 = beatsToX(seg.startBeats);
-    const x2 = Math.max(x1 + 3, beatsToX(seg.endBeats));
-    if (x2 < 0 || x1 > W) continue;
-    const alpha = 0.55 + (seg.vel / 127) * 0.45;
-    prCtx.fillStyle = `rgba(80,190,90,${alpha.toFixed(2)})`;
-    prCtx.fillRect(x1, pitchY(seg.pitch), x2 - x1, noteH + 1);
+    const r = segRect(view, seg);
+    if (r.x + r.w < 0 || r.x > W) continue;
+    prCtx.fillStyle = VEL_COLORS[seg.vel];
+    prCtx.fillRect(r.x, r.y, r.w, r.h);
+    if (r.h >= 11 && r.w >= 32 && !selectedEvents.has(seg.ev)) { // selected ones get a label
+      const size = Math.min(15, Math.floor(r.h - 1));
+      prCtx.fillStyle = '#0d0d14';
+      prCtx.font = `bold ${size}px 'Helvetica Neue', Arial, sans-serif`;
+      prCtx.fillText(seg.vel, Math.max(0, r.x) + 4, r.y + r.h / 2 + size * 0.36);
+    }
+  }
+  // selected notes again, on top and outlined
+  if (selectedEvents.size) {
+    prCtx.strokeStyle = '#ffffff';
+    prCtx.lineWidth = 1.5;
+    for (const seg of noteSegments) {
+      if (!selectedEvents.has(seg.ev)) continue;
+      const r = segRect(view, seg);
+      if (r.x + r.w < 0 || r.x > W) continue;
+      prCtx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+    }
+  }
+  if (!isRecording) drawNoteLabels(view);
+  if (dragBox && dragBox.moved) {
+    const x0 = beatsToX(dragBox.beats0), x1 = beatsToX(dragBox.beats1);
+    const box = [Math.min(x0, x1), Math.min(dragBox.y0, dragBox.y1), Math.abs(x1 - x0), Math.abs(dragBox.y1 - dragBox.y0)];
+    prCtx.fillStyle = 'rgba(144,202,249,0.15)';
+    prCtx.fillRect(...box);
+    prCtx.strokeStyle = '#90caf9';
+    prCtx.lineWidth = 1;
+    prCtx.strokeRect(...box);
   }
 
   // live note-on marks for current recording take
@@ -2329,10 +2744,12 @@ function renderPianoRoll() {
         const x = beatsToX(ev.deltaBeats);
         if (x < 0 || x > W) continue;
         prCtx.fillStyle = 'rgba(255,100,80,0.9)';
-        prCtx.fillRect(x, pitchY(m[1]), 3, noteH + 1);
+        prCtx.fillRect(x, pitchY(m[1]), 3, noteH);
       }
     }
   }
+
+  prCtx.restore();
 
   // playhead
   const playheadX = (isRecording || isPlaying) ? CURSOR_X : Math.round(beatsToX(cursorBeats));
@@ -2369,12 +2786,782 @@ function stopRaf() {
   renderPianoRoll();
 }
 
-window.addEventListener('resize', () => { if (!rafId) renderPianoRoll(); });
+function redrawRoll() { if (!rafId) renderPianoRoll(); }
+window.addEventListener('resize', redrawRoll);
+
+// ═══════════════════════════════════════════════════════════════
+// NOTE SELECTION + VELOCITY
+// ═══════════════════════════════════════════════════════════════
+let selectedEvents = new Set(); // note-on event objects from state.events
+let nudgeChanged   = false;     // the arrow key being held has already changed something
+
+const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+function noteName(pitch) { return NOTE_NAMES[pitch % 12] + (Math.floor(pitch / 12) - 1); }
+
+// Call whenever state.events changes
+function refreshNotes() {
+  noteSegments = state.hasTake ? computeNoteSegments(state.events) : [];
+  pedalEvents = state.events
+    .filter(ev => (ev.msg[0] & 0xF0) === 0xB0 && ev.msg[1] === 64)
+    .map(ev => ({ beats: ev.deltaBeats, value: ev.msg[2], ch: ev.msg[0] & 0x0F }));
+  const present = new Set(noteSegments.map(seg => seg.ev));
+  selectedEvents = new Set([...selectedEvents].filter(ev => present.has(ev)));
+  updateNoteBar();
+}
+
+function setSelection(events) {
+  selectedEvents = new Set(events);
+  updateNoteBar();
+  redrawRoll();
+}
+
+function updateNoteBar() {
+  const vels = [...selectedEvents].map(ev => ev.msg[2]);
+  const editable = vels.length > 0 && state.mode !== 'recording';
+  document.querySelectorAll('[data-vel-pct], [data-move-ms], #velPct, #velPctApply, #velSet, #velSetApply, #noteDelete')
+    .forEach(el => { el.disabled = !editable; });
+  // An opened MIDI file keeps its own tempo and meter
+  for (const id of ['bpmInput', 'timeSig', 'beatUnit', 'btnTap', 'btnTruncate']) $(id).disabled = !!state.source;
+  $('barLines').checked = showBarLines();
+  $('velSet').value = vels.length === 1 ? vels[0] : '';
+  const velColor = v => `hsl(${velHue(v)}, 75%, 65%)`;
+  if (vels.length === 0) {
+    $('noteVel').textContent   = '';
+    $('noteTitle').textContent = 'No notes selected';
+    $('noteSub').textContent   = 'Click a note, or drag a box around several';
+  } else if (vels.length === 1) {
+    const [ev] = selectedEvents;
+    $('noteVel').textContent   = vels[0];
+    $('noteVel').style.color   = velColor(vels[0]);
+    $('noteTitle').textContent = `${noteName(ev.msg[1])} · velocity`;
+    $('noteSub').textContent   = `at ${(msFromBeats(ev.deltaBeats) / 1000).toFixed(3)} s`;
+  } else {
+    const min = vels.reduce((a, b) => Math.min(a, b)), max = vels.reduce((a, b) => Math.max(a, b));
+    const avg = Math.round(vels.reduce((a, b) => a + b, 0) / vels.length);
+    const starts = [...selectedEvents].map(ev => msFromBeats(ev.deltaBeats));
+    const spread = Math.round(starts.reduce((a, b) => Math.max(a, b)) - starts.reduce((a, b) => Math.min(a, b)));
+    $('noteVel').textContent   = min === max ? min : `${min}–${max}`;
+    $('noteVel').style.color   = velColor(avg);
+    $('noteTitle').textContent = `${vels.length} notes · average ${avg}`;
+    $('noteSub').textContent   = spread < 1000 ? `spread ${spread} ms` : ''; // a chord
+  }
+}
+
+// Apply fn(velocity) to the selected notes as one undo step, or as part of the
+// previous step when `continued`. Returns whether anything changed.
+function changeVelocity(fn, continued = false) {
+  if (state.mode === 'recording' || selectedEvents.size === 0) return false;
+  const replaced = new Map();
+  let atMax = 0, atMin = 0;
+  for (const ev of selectedEvents) {
+    const wanted = Math.round(fn(ev.msg[2]));
+    if (wanted > 127) atMax++;
+    if (wanted < 1) atMin++; // 0 would turn the note-on into a note-off
+    const vel = Math.min(127, Math.max(1, wanted));
+    if (vel !== ev.msg[2]) replaced.set(ev, { ...ev, msg: [ev.msg[0], ev.msg[1], vel] });
+  }
+  const count = n => `${n} note${n !== 1 ? 's' : ''}`;
+  const limits = (atMax ? ` — ${count(atMax)} hit the maximum` : '') + (atMin ? ` — ${count(atMin)} hit the minimum` : '');
+  if (replaced.size === 0) { setStatus('Velocity unchanged' + limits); return false; }
+
+  if (!continued) {
+    undoStack.push({ ...currentSnapshot(), noteEdit: 'velocity' });
+    redoStack = [];
+  }
+  state.events   = state.events.map(ev => replaced.get(ev) || ev);
+  selectedEvents = new Set([...selectedEvents].map(ev => replaced.get(ev) || ev));
+  state.dirty    = true;
+  refreshNotes();
+  redrawRoll();
+  setStatus(`Velocity changed: ${count(replaced.size)}${limits}`);
+  if (selectedEvents.size === 1) audition([...selectedEvents][0]);
+  return true;
+}
+
+function changeVelocityByPercent(pct) {
+  if (!Number.isFinite(pct) || pct <= -100) { setStatus('Enter a percentage above -100'); return; }
+  changeVelocity(v => v * (100 + pct) / 100);
+}
+
+document.querySelectorAll('[data-vel-pct]').forEach(btn =>
+  btn.addEventListener('click', () => changeVelocityByPercent(Number(btn.dataset.velPct))));
+function applyPctBox() {
+  changeVelocityByPercent(parseFloat($('velPct').value));
+  $('velPct').blur(); // return keyboard shortcuts to the page
+}
+function applySetBox() {
+  const v = parseInt($('velSet').value);
+  if (v === 0) deleteNotes(); // MIDI has no silent note: velocity 0 means "note off"
+  else if (v >= 1 && v <= 127) changeVelocity(() => v);
+  else setStatus('Velocity must be 0–127');
+  $('velSet').blur();
+}
+$('velPctApply').addEventListener('click', applyPctBox);
+$('velSetApply').addEventListener('click', applySetBox);
+for (const [id, apply] of [['velPct', applyPctBox], ['velSet', applySetBox]]) {
+  $(id).addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); apply(); }
+    if (e.key === 'Escape') { updateNoteBar(); $(id).blur(); }
+  });
+}
+
+// ── MOVE + DELETE ──
+// A position moved by real time. Rounding keeps a note that returns to a bar
+// line exactly on it.
+function shiftBeats(beats, ms) {
+  return Math.round(beatsFromMs(msFromBeats(beats) + ms) * 1e7) / 1e7;
+}
+
+// How far (ms, [min, max]) the selection can move before a note runs into
+// another one on the same key, or the start of the piece.
+function moveLimits() {
+  let min = -Infinity, max = Infinity;
+  const GAP = 1;
+  const last = {}; // previous segment per key
+  const inOrder = [...noteSegments].sort((a, b) => a.startBeats - b.startBeats);
+  for (const seg of inOrder) {
+    const key = seg.ev.msg[0] & 0x0F | seg.pitch << 4;
+    const prev = last[key];
+    last[key] = seg;
+    const sel = selectedEvents.has(seg.ev);
+    if (sel) min = Math.max(min, -msFromBeats(seg.startBeats));
+    if (!prev || selectedEvents.has(prev.ev) === sel) continue;
+    const room = Math.max(0, msFromBeats(seg.startBeats) - msFromBeats(prev.endBeats) - GAP);
+    if (sel) min = Math.max(min, -room); else max = Math.min(max, room);
+  }
+  return [Math.min(0, min), max];
+}
+
+function pedalDownAt(beats, ch) {
+  let down = false;
+  for (const p of pedalEvents) {
+    if (p.beats > beats) break;
+    if (p.ch === ch) down = p.value >= 64;
+  }
+  return down;
+}
+
+// Move the selected notes by `ms`, keeping their length. One undo step, or part
+// of the previous one when `continued`. Returns whether anything moved.
+function moveNotes(ms, continued = false) {
+  if (state.mode === 'recording' || selectedEvents.size === 0) return false;
+  stopAll(); // playback steps through events in order
+  const [min, max] = moveLimits();
+  const by = Math.min(max, Math.max(min, ms));
+  const blocked = by !== ms ? ' — stopped at the next note on the same key or the start' : '';
+  if (Math.abs(by) < 0.01) { setStatus('Not moved' + blocked); return false; }
+
+  if (!continued) {
+    undoStack.push({ ...currentSnapshot(), noteEdit: 'move' });
+    redoStack = [];
+  }
+  const replaced = new Map();
+  let crossed = 0;
+  for (const seg of noteSegments) {
+    if (!selectedEvents.has(seg.ev)) continue;
+    const ch = seg.ev.msg[0] & 0x0F;
+    let cross = false;
+    for (const ev of [seg.ev, seg.off]) {
+      if (!ev) continue;
+      const moved = { ...ev, deltaBeats: shiftBeats(ev.deltaBeats, by) };
+      replaced.set(ev, moved);
+      if (pedalDownAt(ev.deltaBeats, ch) !== pedalDownAt(moved.deltaBeats, ch)) cross = true;
+    }
+    if (cross) crossed++;
+  }
+  state.events   = state.events.map(ev => replaced.get(ev) || ev).sort((a, b) => a.deltaBeats - b.deltaBeats);
+  selectedEvents = new Set([...selectedEvents].map(ev => replaced.get(ev) || ev));
+  state.dirty    = true;
+  refreshNotes();
+  renderPianoRoll();
+  const n = selectedEvents.size;
+  setStatus(`Moved ${n} note${n !== 1 ? 's' : ''} ${Math.abs(by).toFixed(by % 1 ? 1 : 0)} ms ${by < 0 ? 'earlier' : 'later'}${blocked}` +
+    (crossed ? ` — ${crossed} crossed a pedal change, check the sound` : ''));
+  return true;
+}
+
+function deleteNotes() {
+  if (state.mode === 'recording' || selectedEvents.size === 0) return;
+  stopAll();
+  undoStack.push({ ...currentSnapshot(), noteEdit: 'delete' });
+  redoStack = [];
+  const gone = new Set();
+  for (const seg of noteSegments) {
+    if (!selectedEvents.has(seg.ev)) continue;
+    gone.add(seg.ev);
+    if (seg.off) gone.add(seg.off);
+  }
+  const n = selectedEvents.size;
+  state.events   = state.events.filter(ev => !gone.has(ev));
+  state.hasTake  = state.events.length > 0 || !!state.source;
+  selectedEvents = new Set();
+  state.dirty    = true;
+  refreshNotes();
+  updateTakeInfo();
+  renderPianoRoll();
+  setStatus(`Deleted ${n} note${n !== 1 ? 's' : ''}`);
+}
+
+document.querySelectorAll('[data-move-ms]').forEach(btn =>
+  btn.addEventListener('click', () => moveNotes(Number(btn.dataset.moveMs))));
+$('noteDelete').addEventListener('click', deleteNotes);
+
+$('barLines').addEventListener('change', () => {
+  localStorage.setItem(barLinesKey(), $('barLines').checked ? '1' : '0');
+  $('barLines').blur(); // return keyboard shortcuts to the page
+  redrawRoll();
+});
+
+// ── HEAR A NOTE ──
+const auditionNotes = $('auditionNotes');
+auditionNotes.checked = localStorage.getItem('piano_recorder_audition') !== '0';
+auditionNotes.addEventListener('change', () => {
+  localStorage.setItem('piano_recorder_audition', auditionNotes.checked ? '1' : '0');
+  auditionNotes.blur();
+});
+let auditionOff = null, auditionTimer = null;
+
+function stopAudition() {
+  clearTimeout(auditionTimer);
+  if (auditionOff) auditionOff();
+  auditionOff = null;
+}
+
+function audition(ev) {
+  stopAudition();
+  if (!auditionNotes.checked || state.mode !== 'stopped') return;
+  const off = [0x80 | (ev.msg[0] & 0x0F), ev.msg[1], 0];
+  const toSynth = playbackComputerAudio.checked;
+  midiSend(ev.msg);
+  if (toSynth) synthHandleMidiMsg(ev.msg);
+  auditionOff = () => { midiSend(off); if (toSynth) synthHandleMidiMsg(off); };
+  auditionTimer = setTimeout(stopAudition, 500);
+}
+
+// ── MOUSE ──
+function rollPoint(e) {
+  const box = pianoRoll.getBoundingClientRect();
+  return { x: e.clientX - box.left, y: e.clientY - box.top };
+}
+
+function noteAt(view, x, y) {
+  if (y < RULER_H || y >= view.bottom) return null;
+  const SLOP = 2;
+  let best = null, bestDist = Infinity;
+  for (const seg of noteSegments) {
+    const r = segRect(view, seg);
+    if (x < r.x - SLOP || x > r.x + r.w + SLOP || y < r.y - SLOP || y > r.y + r.h + SLOP) continue;
+    const dist = Math.abs(y - (r.y + r.h / 2));
+    if (dist <= bestDist) { best = seg; bestDist = dist; } // ties: the one drawn on top
+  }
+  return best;
+}
+
+function moveCursorToBeats(beats) {
+  const { startBeats, centerX, beatsPerPx } = rollView();
+  const bar = Math.max(state.hasTake ? state.recordingStartBar : 1, barBeatFromBeats(beats).bar);
+  stopAll();
+  viewCenterBeats = startBeats + centerX * beatsPerPx; // keep the view still
+  state.cursorBar  = bar;
+  state.cursorBeat = 1;
+  updatePositionDisplay(bar, 1);
+  setStatus(`Bar ${bar}`);
+  renderPianoRoll();
+}
+
+pianoRoll.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || state.mode === 'recording') return;
+  const { x, y } = rollPoint(e);
+  const beats = rollView().xToBeats(x);
+  if (y < RULER_H) { moveCursorToBeats(beats); return; }
+  pianoRoll.setPointerCapture(e.pointerId);
+  if (state.mode === 'stopped' && !e.shiftKey && !e.metaKey) {
+    const seg = noteAt(rollView(), x, y);
+    if (seg && selectedEvents.has(seg.ev)) {
+      const [min, max] = moveLimits();
+      dragMove = { downX: x, downMs: msFromBeats(beats), min, max, ms: 0, moved: false };
+      return;
+    }
+  }
+  dragBox = { beats0: beats, beats1: beats, y0: y, y1: y, downX: x, moved: false,
+              add: e.shiftKey || e.metaKey, before: [...selectedEvents] };
+});
+
+pianoRoll.addEventListener('pointermove', e => {
+  const { x, y } = rollPoint(e);
+  if (dragMove) {
+    if (state.mode !== 'stopped') { dragMove = null; return; }
+    if (!dragMove.moved && Math.abs(x - dragMove.downX) < 3) return;
+    dragMove.moved = true;
+    const ms = msFromBeats(rollView().xToBeats(x)) - dragMove.downMs;
+    dragMove.ms = Math.min(dragMove.max, Math.max(dragMove.min, ms));
+    setStatus(`Move ${dragMove.ms > 0 ? '+' : ''}${dragMove.ms.toFixed(1)} ms`);
+    redrawRoll();
+    return;
+  }
+  if (!dragBox) {
+    if (state.mode !== 'recording') updateHover(x, y);
+    const seg = y >= RULER_H && state.mode === 'stopped' && selectedEvents.size ? noteAt(rollView(), x, y) : null;
+    pianoRoll.style.cursor = y < RULER_H ? 'pointer' : seg && selectedEvents.has(seg.ev) ? 'ew-resize' : 'default';
+    return;
+  }
+  if (state.mode === 'recording') { dragBox = null; return; }
+  if (!dragBox.moved && Math.hypot(x - dragBox.downX, y - dragBox.y0) < 4) return;
+  dragBox.moved = true;
+  const view = rollView();
+  dragBox.beats1 = view.xToBeats(x);
+  dragBox.y1 = y;
+  const left = Math.min(dragBox.beats0, dragBox.beats1), right = Math.max(dragBox.beats0, dragBox.beats1);
+  const top = Math.min(dragBox.y0, y), bottom = Math.max(dragBox.y0, y);
+  const inside = noteSegments.filter(seg => {
+    const r = segRect(view, seg);
+    return seg.startBeats <= right && view.xToBeats(r.x + r.w) >= left && r.y <= bottom && r.y + r.h >= top;
+  }).map(seg => seg.ev);
+  setSelection(dragBox.add ? [...dragBox.before, ...inside] : inside);
+});
+
+pianoRoll.addEventListener('pointerup', e => {
+  if (dragMove) {
+    const { moved, ms } = dragMove;
+    dragMove = null;
+    if (moved) { moveNotes(ms); redrawRoll(); return; }
+    dragBox = { moved: false, add: false }; // a plain click: select just that note
+  }
+  if (!dragBox) return;
+  const { moved, add } = dragBox;
+  dragBox = null;
+  if (moved) { redrawRoll(); return; }
+  const { x, y } = rollPoint(e);
+  const seg = noteAt(rollView(), x, y);
+  if (!seg) { if (!add) setSelection([]); return; }
+  if (add) {
+    const next = new Set(selectedEvents);
+    if (!next.delete(seg.ev)) next.add(seg.ev);
+    setSelection(next);
+  } else {
+    setSelection([seg.ev]);
+  }
+  if (selectedEvents.has(seg.ev)) audition(seg.ev);
+});
+pianoRoll.addEventListener('pointerleave', () => { if (hover) { hover = null; redrawRoll(); } });
+pianoRoll.addEventListener('pointercancel', () => { dragBox = null; dragMove = null; redrawRoll(); });
+
+// ── ZOOM + SCROLL ──
+function maxWindowBeats() { return Math.max(128, totalRecordingBeats() * 1.2); }
+
+// Scale the window, keeping the beat at `x` in place (default: the middle)
+function zoomRoll(factor, x) {
+  const view = rollView();
+  const next = Math.min(maxWindowBeats(), Math.max(MIN_WINDOW_BEATS, windowBeats * factor));
+  if (x !== undefined && state.mode === 'stopped') {
+    viewCenterBeats = view.xToBeats(x) + (view.centerX - x) * next / view.W;
+  }
+  windowBeats = next;
+  redrawRoll();
+}
+
+// Vertical zoom, keeping the pitch at `y` in place (default: the middle)
+function zoomPitch(factor, y) {
+  if (state.mode === 'recording') return;
+  const view = rollView();
+  const allRows = view.rows * pitchZoom;
+  const next = Math.min(Math.max(1, allRows / 6), Math.max(1, pitchZoom * factor));
+  const at = y === undefined ? (view.bottom + RULER_H) / 2 : y;
+  const part = (at - RULER_H) / (view.bottom - RULER_H);
+  pitchCenter = view.yToPitch(at) + (part - 0.5) * allRows / next;
+  pitchZoom = next;
+  if (pitchZoom === 1) pitchCenter = null;
+  redrawRoll();
+}
+
+// Returns false when not zoomed in, so the page can scroll instead
+function scrollPitch(dy) {
+  if (pitchZoom === 1 || state.mode === 'recording') return false;
+  const view = rollView();
+  pitchCenter = view.top - view.rows / 2 - dy / view.rowH;
+  pitchCenter = rollView().top - view.rows / 2; // don't store a position past the edge
+  redrawRoll();
+  return true;
+}
+
+pianoRoll.addEventListener('wheel', e => {
+  if (e.altKey && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    const delta = Math.max(-50, Math.min(50, e.deltaY));
+    zoomPitch(Math.exp(-delta * 0.01), rollPoint(e).y);
+    return;
+  }
+  if (e.ctrlKey || e.metaKey) { // Chrome reports a trackpad pinch as ctrl + wheel
+    e.preventDefault();
+    const delta = Math.max(-50, Math.min(50, e.deltaY));
+    zoomRoll(Math.exp(delta * 0.01), rollPoint(e).x);
+    return;
+  }
+  const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX;
+  if (Math.abs(dx) <= Math.abs(e.deltaY) && !e.shiftKey) {
+    if (scrollPitch(e.deltaY)) e.preventDefault(); // otherwise let the page scroll
+    return;
+  }
+  e.preventDefault(); // also stops the browser's swipe-back gesture
+  if (state.mode !== 'stopped') return; // the view follows the playhead
+  const view = rollView();
+  const center = view.startBeats + view.centerX * view.beatsPerPx + dx * view.beatsPerPx;
+  viewCenterBeats = Math.min(Math.max(totalRecordingBeats(), view.cursorBeats), Math.max(0, center));
+  redrawRoll();
+}, { passive: false });
+
+// The buttons zoom around the selected notes, if any
+function zoomByButton(factor) {
+  if (state.mode === 'stopped' && selectedEvents.size) {
+    const starts = [...selectedEvents].map(ev => ev.deltaBeats);
+    viewCenterBeats = (starts.reduce((a, b) => Math.min(a, b)) + starts.reduce((a, b) => Math.max(a, b))) / 2;
+  }
+  zoomRoll(factor);
+}
+$('zoomIn').addEventListener('click', () => zoomByButton(1 / 1.5));
+$('zoomOut').addEventListener('click', () => zoomByButton(1.5));
+$('zoomFit').addEventListener('click', () => {
+  const total = totalRecordingBeats();
+  if (!total) return;
+  windowBeats = Math.max(MIN_WINDOW_BEATS, total * 1.05);
+  if (state.mode === 'stopped') viewCenterBeats = total / 2;
+  redrawRoll();
+});
+$('fitPitch').classList.toggle('on', fitPitch);
+function pitchZoomByButton(factor) {
+  if (selectedEvents.size) {
+    const pitches = [...selectedEvents].map(ev => ev.msg[1]);
+    pitchCenter = (pitches.reduce((a, b) => Math.min(a, b)) + pitches.reduce((a, b) => Math.max(a, b)) + 1) / 2;
+  }
+  zoomPitch(factor);
+}
+$('pitchIn').addEventListener('click', () => pitchZoomByButton(1.4));
+$('pitchOut').addEventListener('click', () => pitchZoomByButton(1 / 1.4));
+$('fitPitch').addEventListener('click', () => {
+  // When zoomed in, the first click only goes back to the whole range
+  if (pitchZoom > 1) { pitchZoom = 1; pitchCenter = null; redrawRoll(); return; }
+  fitPitch = !fitPitch;
+  localStorage.setItem('piano_recorder_fit_pitch', fitPitch ? '1' : '0');
+  $('fitPitch').classList.toggle('on', fitPitch);
+  redrawRoll();
+});
+
+// ── STRIP HEIGHT ──
+const rollWrap = document.querySelector('.piano-roll-wrap');
+function setRollHeight(h) { rollWrap.style.height = Math.min(800, Math.max(120, h)) + 'px'; redrawRoll(); }
+const savedRollHeight = parseInt(localStorage.getItem('piano_recorder_roll_height'));
+if (savedRollHeight) setRollHeight(savedRollHeight);
+$('rollResizer').addEventListener('pointerdown', e => {
+  const startY = e.clientY, startH = rollWrap.clientHeight;
+  const move = ev => setRollHeight(startH + ev.clientY - startY);
+  const done = () => {
+    e.target.removeEventListener('pointermove', move);
+    localStorage.setItem('piano_recorder_roll_height', rollWrap.clientHeight);
+  };
+  e.target.setPointerCapture(e.pointerId);
+  e.target.addEventListener('pointermove', move);
+  e.target.addEventListener('lostpointercapture', done, { once: true });
+});
+
+// ═══════════════════════════════════════════════════════════════
+// MIDI IMPORT
+// ═══════════════════════════════════════════════════════════════
+// Read a Standard MIDI File → { events: [{tick, msg, src}], tempos: [{tick, us}], meters: [{tick, num, den}], ppq, chunks }
+// Events of all tracks are merged; channels are kept. `src` numbers events in
+// file order. `chunks` mirrors the file for patchSourceMidi: { id, start, end },
+// plus for tracks `items` [{ tick, bytes (with status), running, src?, eot? }]
+// and `tail`, where unread bytes after the last item begin.
+function readMidiFile(buf, allowNoNotes = false) {
+  const d = new DataView(buf);
+  let pos = 0;
+  const u8  = () => d.getUint8(pos++);
+  const u16 = () => { pos += 2; return d.getUint16(pos - 2); };
+  const u32 = () => { pos += 4; return d.getUint32(pos - 4); };
+  const str = n => { let s = ''; while (n--) s += String.fromCharCode(u8()); return s; };
+  const vlq = () => { let v = 0, b; do { b = u8(); v = v * 128 + (b & 127); } while (b & 128); return v; };
+
+  if (d.byteLength < 14 || str(4) !== 'MThd') throw new Error('this is not a MIDI file');
+  const headerLen = u32(), headerAt = pos;
+  const format = u16();
+  u16(); // track count — walk the chunks instead
+  const ppq = u16();
+  pos = headerAt + headerLen;
+  if (format === 2) throw new Error('this MIDI file holds several separate songs, which is not supported');
+  if (ppq & 0x8000 || !ppq) throw new Error('this MIDI file uses timecode instead of beats, which is not supported');
+
+  const file = new Uint8Array(buf);
+  const events = [], tempos = [], meters = [], chunks = [];
+  while (pos + 8 <= d.byteLength) {
+    const start = pos, id = str(4), len = u32(), end = Math.min(d.byteLength, pos + len);
+    const items = [];
+    let tick = 0, status = 0;
+    while (id === 'MTrk' && pos < end) {
+      tick += vlq();
+      const from = pos, b = u8();
+      if (b === 0xFF) {
+        const type = u8(), n = vlq(), at = pos;
+        if (type === 0x51 && n >= 3) {
+          const us = (u8() << 16) | (u8() << 8) | u8();
+          if (us) tempos.push({ tick, us });
+        } else if (type === 0x58 && n >= 2) {
+          const num = u8(), den = 2 ** u8();
+          if (num) meters.push({ tick, num, den });
+        }
+        pos = at + n;
+        items.push({ tick, bytes: [...file.slice(from, pos)], eot: type === 0x2F });
+        if (type === 0x2F) break;
+      } else if (b === 0xF0 || b === 0xF7) {
+        const n = vlq();
+        pos += n;
+        items.push({ tick, bytes: [...file.slice(from, pos)] });
+      } else {
+        let d1 = b;
+        if (b & 0x80) { status = b; d1 = u8(); }
+        const kind = status & 0xF0;
+        if (kind < 0x80 || kind === 0xF0) throw new Error('this MIDI file is damaged');
+        const msg = kind === 0xC0 || kind === 0xD0 ? [status, d1] : [status, d1, u8()];
+        items.push({ tick, bytes: msg, running: !(b & 0x80), src: events.length });
+        events.push({ tick, msg, src: events.length });
+      }
+    }
+    chunks.push({ id, start, end, items, tail: pos });
+    pos = end;
+  }
+  if (!allowNoNotes && !events.some(e => (e.msg[0] & 0xF0) === 0x90 && e.msg[2] > 0)) throw new Error('this MIDI file has no notes');
+  const byTick = (a, b) => a.tick - b.tick; // stable: keeps file order at equal ticks
+  return { events: events.sort(byTick), tempos: tempos.sort(byTick), meters: meters.sort(byTick), ppq, chunks };
+}
+
+// Exact tick ↔ ms conversion through a file's own tempo events
+function tempoLookup(tempos, ppq) {
+  const tempoSegs = [{ tick: 0, us: 500000, ms: 0 }]; // MIDI default: 120 bpm
+  for (const { tick, us } of tempos) {
+    const last = tempoSegs[tempoSegs.length - 1];
+    if (tick === last.tick) last.us = us;
+    else if (us !== last.us) tempoSegs.push({ tick, us, ms: last.ms + (tick - last.tick) * last.us / ppq / 1000 });
+  }
+  const segAt = (list, value, field = 'tick') => { // last entry at or before value
+    let lo = 0, hi = list.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (list[mid][field] <= value) lo = mid; else hi = mid - 1; }
+    return lo;
+  };
+  const msAt   = tick => { const t = tempoSegs[segAt(tempoSegs, tick)]; return t.ms + (tick - t.tick) * t.us / ppq / 1000; };
+  const tickAt = ms => { const t = tempoSegs[segAt(tempoSegs, ms, 'ms')]; return Math.max(0, Math.round(t.tick + (ms - t.ms) * 1000 * ppq / t.us)); };
+  return { tempoSegs, segAt, msAt, tickAt };
+}
+
+// Convert to the session format. The recorder changes tempo only at bar lines
+// and counts whole /4 or /8 beats. A bar that doesn't fit gets one average
+// tempo and its notes are placed by time, so it sounds the same; `warnings`
+// says what was adapted.
+function sessionFromMidi(buf) {
+  const { events, tempos, meters, ppq } = readMidiFile(buf);
+
+  const { tempoSegs, segAt, msAt } = tempoLookup(tempos, ppq);
+
+  const meterSegs = [{ tick: 0, num: 4, den: 4 }]; // MIDI default: 4/4
+  for (const m of meters) {
+    if (m.tick === meterSegs[meterSegs.length - 1].tick) meterSegs.pop();
+    meterSegs.push(m);
+  }
+
+  const lastTick = Math.max(events[events.length - 1].tick, tempoSegs[tempoSegs.length - 1].tick, meterSegs[meterSegs.length - 1].tick);
+  const meterMap = [], tempoMap = [], out = [];
+  const averagedBars = [], renamed = new Set();
+  let beats = 0, ei = 0;
+  for (let bar = 1, start = 0; start <= lastTick; bar++) {
+    if (bar > 50000) throw new Error('this MIDI file is too long');
+    const mi = segAt(meterSegs, start), { num, den } = meterSegs[mi];
+    const unit = den <= 4 ? 4 : 8;
+    const pulse = ppq * 4 / unit;
+    const fullEnd = start + num * ppq * 4 / den;
+    // A time signature change inside a bar cuts that bar short
+    const nextMeter = mi + 1 < meterSegs.length ? meterSegs[mi + 1].tick : Infinity;
+    const end = Math.min(fullEnd, nextMeter);
+    const exactPulses = (end - start) / pulse;
+    const beatsPerBar = Math.max(1, Math.ceil(exactPulses - 1e-9));
+    if (den !== unit) renamed.add(`${num}/${den} → ${beatsPerBar}/${unit}`);
+
+    const ti = segAt(tempoSegs, start);
+    const steady = !(ti + 1 < tempoSegs.length && tempoSegs[ti + 1].tick < end);
+    const even = Math.abs(beatsPerBar - exactPulses) < 1e-9;
+    const startMs = msAt(start), barMs = msAt(end) - startMs;
+    let bpm;
+    if (steady && even) {
+      // Undo the rounding to whole microseconds that MIDI files do
+      const quarterUs = tempoSegs[ti].us, exact = 60e6 / quarterUs * unit / 4, whole = Math.round(exact);
+      bpm = Math.round(60e6 / whole * unit / 4) === quarterUs ? whole : exact;
+    } else {
+      bpm = beatsPerBar * 60000 / barMs;
+      if (!steady) averagedBars.push(bar);
+    }
+
+    const prevMeter = meterMap[meterMap.length - 1], prevTempo = tempoMap[tempoMap.length - 1];
+    if (!prevMeter || prevMeter.beatsPerBar !== beatsPerBar || prevMeter.beatUnit !== unit) meterMap.push({ startBar: bar, beatsPerBar, beatUnit: unit });
+    if (!prevTempo || prevTempo.bpm !== bpm) tempoMap.push({ startBar: bar, bpm });
+
+    for (; ei < events.length && events[ei].tick < end; ei++) {
+      const { tick, msg, src } = events[ei];
+      const inBar = steady && even ? (tick - start) / pulse : beatsPerBar * (msAt(tick) - startMs) / barMs;
+      out.push({ deltaBeats: beats + inBar, msg, takeId: 1, src });
+    }
+    beats += beatsPerBar;
+    start = end;
+  }
+
+  const warnings = [];
+  if (averagedBars.length) {
+    warnings.push(`The tempo changes in the middle of ${averagedBars.length} bar${averagedBars.length !== 1 ? 's' : ''} ` +
+      `(first: bar ${averagedBars[0]}). It will sound the same here, but the beat lines inside those bars are approximate. ` +
+      'Export Performance keeps the original tempo; Export for Score uses one average tempo for each of those bars.');
+  }
+  if (renamed.size) warnings.push(`Time signatures shown differently: ${[...renamed].join(', ')}.`);
+
+  return {
+    session: {
+      version: 4, events: out, currentTakeId: 1, recordingStartBar: 1, meterMap, tempoMap,
+      cursorBar: 1, cursorBeat: 1, bpm: tempoMap[0].bpm,
+      beatsPerBar: meterMap[0].beatsPerBar, beatUnit: meterMap[0].beatUnit,
+    },
+    warnings,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════
+// PERFORMANCE EXPORT OF AN OPENED MIDI FILE
+// ═══════════════════════════════════════════════════════════════
+function toBase64(bytes) {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s);
+}
+function fromBase64(text) { return Uint8Array.from(atob(text), c => c.charCodeAt(0)); }
+
+// Write the note edits into the original file → { bytes, report }. Tracks
+// without edits are copied byte for byte; in edited tracks every other event
+// keeps its tick, bytes and order. The result is read back and checked.
+function patchSourceMidi() {
+  const original = fromBase64(state.source.data);
+  const midi     = readMidiFile(original.buffer);
+  const { tickAt } = tempoLookup(midi.tempos, midi.ppq);
+  const openedAs = new Map(sessionFromMidi(original.buffer).session.events.map(ev => [ev.src, ev]));
+  const isNote = bytes => bytes[0] >= 0x80 && bytes[0] < 0xA0;
+  const isOn   = bytes => (bytes[0] & 0xF0) === 0x90 && bytes[2] > 0;
+  const sameKey = (a, b) => (a[0] & 0x0F) === (b[0] & 0x0F) && a[1] === b[1];
+
+  // Target tick of every current event; untouched ones keep their exact tick
+  const tickBySrc = new Map(midi.events.map(ev => [ev.src, ev.tick]));
+  const tickOf = new Map(), moved = new Set();
+  for (const ev of state.events) {
+    const was = openedAs.get(ev.src);
+    if (was && was.deltaBeats === ev.deltaBeats) { tickOf.set(ev, tickBySrc.get(ev.src)); continue; }
+    const tick = tickAt(msFromBeats(ev.deltaBeats));
+    tickOf.set(ev, tick);
+    if (!was || tick !== tickBySrc.get(ev.src)) moved.add(ev);
+  }
+  // Rounding to ticks must not give a moved or added note zero length
+  for (const { ev, off } of computeNoteSegments(state.events)) {
+    if (off && (moved.has(ev) || moved.has(off)) && tickOf.get(off) <= tickOf.get(ev)) {
+      tickOf.set(off, tickOf.get(ev) + 1);
+      moved.add(off);
+    }
+  }
+
+  const current = new Map(state.events.filter(ev => ev.src !== undefined).map(ev => [ev.src, ev]));
+  const tracks = midi.chunks.filter(c => c.id === 'MTrk');
+  const noteCount = track => track.items.filter(it => isOn(it.bytes)).length;
+  const mainTrack = tracks.reduce((best, t) => noteCount(t) > noteCount(best) ? t : best);
+  const trackOfSrc = new Map();
+  for (const t of tracks) for (const it of t.items) if (it.src !== undefined) trackOfSrc.set(it.src, t);
+
+  const stats = { velocity: 0, moved: 0, added: 0, deleted: 0 };
+  const inserts = new Map(tracks.map(t => [t, []]));
+  for (const ev of state.events) {
+    if (!moved.has(ev)) continue;
+    inserts.get(ev.src === undefined ? mainTrack : trackOfSrc.get(ev.src)).push({ tick: tickOf.get(ev), bytes: ev.msg });
+    if (isOn(ev.msg)) ev.src === undefined ? stats.added++ : stats.moved++;
+  }
+
+  const vlq = n => { const out = [n & 127]; while ((n = Math.floor(n / 128))) out.unshift(n % 128 | 128); return out; };
+  const parts = [original.subarray(0, midi.chunks[0].start)];
+  for (const chunk of midi.chunks) {
+    const untouched = original.subarray(chunk.start, chunk.end);
+    if (chunk.id !== 'MTrk') { parts.push(untouched); continue; }
+
+    let changed = inserts.get(chunk).length > 0;
+    const items = [];
+    for (const it of chunk.items) {
+      if (it.src === undefined) { items.push(it); continue; }
+      const ev = current.get(it.src);
+      if (!ev) { changed = true; if (isOn(it.bytes)) stats.deleted++; continue; }
+      const velocityChanged = ev.msg.some((b, i) => b !== it.bytes[i]);
+      if (velocityChanged) { changed = true; stats.velocity++; }
+      if (!moved.has(ev)) items.push(velocityChanged ? { ...it, bytes: ev.msg } : it);
+    }
+    if (!changed) { parts.push(untouched); continue; }
+
+    const eot = items.length && items[items.length - 1].eot ? items.pop() : null;
+    for (const add of inserts.get(chunk)) {
+      // After everything at its tick — but a release goes before the next
+      // strike of the same key
+      let at = items.length;
+      while (at > 0 && items[at - 1].tick > add.tick) at--;
+      if (!isOn(add.bytes)) {
+        for (let i = at; i > 0 && items[i - 1].tick === add.tick; i--) {
+          if (isOn(items[i - 1].bytes) && sameKey(items[i - 1].bytes, add.bytes)) at = i - 1;
+        }
+      }
+      items.splice(at, 0, add);
+    }
+    if (eot) items.push({ ...eot, tick: Math.max(eot.tick, items.length ? items[items.length - 1].tick : 0) });
+
+    const body = [];
+    let tick = 0, status = 0;
+    for (const { tick: at, bytes, running } of items) {
+      body.push(...vlq(at - tick));
+      tick = at;
+      const omitStatus = running && bytes[0] === status;
+      for (let i = omitStatus ? 1 : 0; i < bytes.length; i++) body.push(bytes[i]);
+      status = bytes[0] < 0xF0 ? bytes[0] : 0;
+    }
+    for (const b of original.subarray(chunk.tail, chunk.end)) body.push(b);
+    const n = body.length;
+    parts.push(original.subarray(chunk.start, chunk.start + 4), Uint8Array.of(n >>> 24, n >>> 16 & 255, n >>> 8 & 255, n & 255), Uint8Array.from(body));
+  }
+  parts.push(original.subarray(midi.chunks[midi.chunks.length - 1].end));
+
+  const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let pos = 0;
+  for (const p of parts) { bytes.set(p, pos); pos += p.length; }
+
+  // Read it back: everything that is not a note must match the original in
+  // order, and the notes must be exactly the ones on screen.
+  const result = readMidiFile(bytes.buffer, true).chunks.filter(c => c.id === 'MTrk');
+  const line = it => `${it.tick}:${it.bytes}`;
+  const others = t => t.items.filter(it => !isNote(it.bytes) && !it.eot).map(line).join('|');
+  const notes = list => list.sort().join('|');
+  const ok = result.length === tracks.length
+    && tracks.every((t, i) => others(t) === others(result[i]))
+    && notes(result.flatMap(t => t.items.filter(it => isNote(it.bytes)).map(line)))
+       === notes(state.events.filter(ev => isNote(ev.msg)).map(ev => line({ tick: tickOf.get(ev), bytes: ev.msg })));
+  if (!ok) throw new Error('the safety check found an unexpected difference, so nothing was saved');
+
+  const count = (n, one, many) => n ? [`${n} ${n === 1 ? one : many}`] : [];
+  const edits = [
+    ...count(stats.velocity, 'velocity changed', 'velocities changed'),
+    ...count(stats.moved, 'note moved', 'notes moved'),
+    ...count(stats.added, 'note added', 'notes added'),
+    ...count(stats.deleted, 'note deleted', 'notes deleted'),
+  ];
+  return { bytes, report: edits.length ? `${edits.join(', ')}, everything else identical` : 'identical to the original' };
+}
 
 // ═══════════════════════════════════════════════════════════════
 // SAVE / LOAD SESSION
 // ═══════════════════════════════════════════════════════════════
-let currentSessionFileHandle = null;
+let currentSessionFileHandle = null; // always a .json session, never an opened .mid
+let sessionName = 'session';         // suggested name for Save As
+function baseName(fileName) { return fileName.replace(/\.[^.]*$/, '') || 'session'; }
 
 function buildSessionPayload() {
   commitPendingEdits();
@@ -2393,6 +3580,7 @@ function buildSessionPayload() {
     bpm:                  state.tempoMap[0].bpm,
     beatsPerBar:          state.beatsPerBar,
     beatUnit:             state.beatUnit,
+    ...(state.source && { source: state.source }),
   };
 }
 
@@ -2423,11 +3611,12 @@ async function saveSessionAs() {
   if (!state.hasTake || state.events.length === 0) { setStatus('Nothing to save'); return; }
   try {
     const fh = await window.showSaveFilePicker({
-      suggestedName: 'session.json',
+      suggestedName: `${sessionName}.json`,
       types: [{ description: 'Piano Recorder Session', accept: { 'application/json': ['.json'] } }],
     });
     await writeToHandle(fh);
     currentSessionFileHandle = fh;
+    sessionName = baseName(fh.name);
     state.dirty = false;
     setStatus(`Saved — ${state.events.length} events, take ${state.currentTakeId}`);
   } catch(e) {
@@ -2438,14 +3627,34 @@ async function saveSessionAs() {
 async function loadSession() {
   try {
     const [fh] = await window.showOpenFilePicker({
-      types: [{ description: 'Piano Recorder Session', accept: { 'application/json': ['.json'] } }],
+      types: [{
+        description: 'Session or MIDI file',
+        accept: { 'application/json': ['.json'], 'audio/midi': ['.mid', '.midi'] },
+      }],
     });
     const file = await fh.getFile();
-    const text = await file.text();
-    const p    = JSON.parse(text);
+    const isMidi = /\.midi?$/i.test(file.name);
+    let p, warnings = [];
+    if (isMidi) {
+      try {
+        const buf = await file.arrayBuffer();
+        ({ session: p, warnings } = sessionFromMidi(buf));
+        p.source = { name: file.name, data: toBase64(new Uint8Array(buf)) };
+      } catch(e) {
+        throw e instanceof RangeError ? new Error('this MIDI file is damaged or incomplete') : e;
+      }
+    } else {
+      p = JSON.parse(await file.text());
+    }
     if (!p.events || !Array.isArray(p.events)) throw new Error('Invalid session file');
 
-    stopAll();
+    stopAll(); // finishes a running take, so it counts as unsaved below
+    if (state.dirty && !confirm(`You have unsaved changes. Open "${file.name}" and lose them?`)) return;
+    followCursor();
+    selectedEvents = new Set();
+    pitchZoom = 1;
+    pitchCenter = null;
+    state.source                 = p.source                 ?? null;
     state.events                 = p.events;
     state.currentTakeId          = p.currentTakeId          ?? 1;
     state.recordingStartBar      = p.recordingStartBar      ?? 1;
@@ -2462,7 +3671,7 @@ async function loadSession() {
       : [{ startBar: state.recordingStartBar, bpm: p.bpm || state.bpm }];
     state.cursorBar              = p.cursorBar              ?? 1;
     state.cursorBeat             = p.cursorBeat             ?? 1;
-    state.hasTake                = state.events.length > 0;
+    state.hasTake                = state.events.length > 0 || !!state.source;
     // Reconstruct stack with one entry per take, all pointing to loaded cursor position
     state.preTakeBarStack = Array(state.currentTakeId).fill(state.cursorBar);
     undoStack = [];
@@ -2476,13 +3685,18 @@ async function loadSession() {
       $('timeSig').value  = p.beatsPerBar ?? 4;
       $('beatUnit').value = p.beatUnit ?? ((p.beatsPerBar ?? 4) === 6 ? 8 : 4);
     }
-    currentSessionFileHandle = fh; // subsequent Cmd+S saves back to same file
+    // Cmd+S saves back to the same .json; for a .mid it asks for a new .json
+    currentSessionFileHandle = isMidi ? null : fh;
+    sessionName = baseName(file.name);
     state.dirty = false;
-    noteSegments = computeNoteSegments(state.events);
+    refreshNotes();
     updatePositionDisplay(state.cursorBar, state.cursorBeat);
     updateTakeInfo();
     renderPianoRoll();
-    setStatus(`Loaded — ${state.events.length} events, take ${state.currentTakeId}`);
+    setStatus(isMidi
+      ? `Opened ${file.name} — ${noteSegments.length} notes`
+      : `Loaded — ${state.events.length} events, take ${state.currentTakeId}`);
+    if (warnings.length) alert(`${file.name}\n\n${warnings.join('\n\n')}`);
   } catch(e) {
     if (e.name !== 'AbortError') setStatus('Load failed: ' + e.message);
   }
@@ -2549,6 +3763,7 @@ window.addEventListener('beforeunload', e => {
 // ═══════════════════════════════════════════════════════════════
 updatePositionDisplay(state.cursorBar, state.cursorBeat);
 updateTakeInfo();
+updateNoteBar();
 updateShortcutLegend();
 populateProfileSelect(currentProfileName);
 initMidi();
