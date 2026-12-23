@@ -931,7 +931,7 @@ function toMusicXML(score) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="3.1"><work><work-title>${esc(score.title)}</work-title></work><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">\n${x.join('\n')}\n</part></score-partwise>\n`;
 }
 
-// ── Score → MIDI (notes as written; dynamics, pedal and tempo as played) ──
+// ── Score → MIDI (notes as written, except short ones tied over a bar line; dynamics, pedal and tempo as played) ──
 function toMidi(score) {
   const PPQ = 480, bars = score.bars, marks = [];
   let tick = 0;
@@ -942,27 +942,36 @@ function toMidi(score) {
   const vlq = n => { n = Math.max(0, n); const o = [n & 127]; while (n >>= 7) o.unshift(n & 127 | 128); return o; };
   const name = s => { const b = bytes(s); return { t: 0, o: 0, d: [0xFF, 3, ...vlq(b.length), ...b] }; };
 
-  const conductor = [];
-  let was = null, tempo = 0;
+  // One tempo for the whole piece (the average, in whole quarter notes per minute): a tempo change
+  // in every bar makes the file hard to edit in Notation Composer.
+  let ms = 0;
+  for (const b of bars) ms += score.msPerBeat(b.start) * b.bpb;
+  const bpm = Math.max(1, Math.round(60000 * end / PPQ / ms)), us = Math.min(0xFFFFFF, Math.round(60e6 / bpm));
+  const conductor = [{ t: 0, o: 1, d: [0xFF, 0x51, 3, us >> 16 & 255, us >> 8 & 255, us & 255] }];
+  let was = null;
   bars.forEach((b, i) => {
-    const t = marks[i].tick, us = Math.min(0xFFFFFF, Math.round(score.msPerBeat(b.start) * 1000 * b.unit / 4));
+    const t = marks[i].tick;
     if (!was || was.bpb !== b.bpb || was.unit !== b.unit) conductor.push({ t, o: 1, d: [0xFF, 0x58, 4, b.bpb, Math.log2(b.unit), b.unit === 8 && b.bpb % 3 === 0 ? 36 : 96 / b.unit, 8] });
     if (!was || was.key.fifths !== b.key.fifths || was.key.minor !== b.key.minor) conductor.push({ t, o: 1, d: [0xFF, 0x59, 2, b.key.fifths & 255, b.key.minor ? 1 : 0] });
-    if (us !== tempo) { conductor.push({ t, o: 1, d: [0xFF, 0x51, 3, us >> 16 & 255, us >> 8 & 255, us & 255] }); tempo = us; }
     was = b;
   });
 
   // Both hands share one piano, so a key cannot be struck again while it is down.
   const byKey = new Map();
   for (const n of score.notes) {
-    const note = { a: at(n.qOn), b: at(n.qOn + n.qDur), pitch: n.pitch, vel: n.vel, hand: n.qHand };
+    // Notation Composer drops the tie when a note shorter than a quarter is held over a bar line: it
+    // shows the short note and then rests while the sound goes on. End such notes at the bar line.
+    const i = bars.findIndex(b => n.qOn < b.start + b.bpb - 1e-6), a = at(n.qOn);
+    const line = i < 0 ? end : marks[i + 1] ? marks[i + 1].tick : end;
+    const note = { a, b: Math.min(at(n.qOn + n.qDur), line - a < PPQ ? line : end), pitch: n.pitch, vel: n.vel, hand: n.qHand };
     if (!byKey.has(n.pitch)) byKey.set(n.pitch, []);
     byKey.get(n.pitch).push(note);
   }
-  // Same track layout as the files Notation Composer saves (names, one channel per hand, bank,
-  // program, volume, pedal on both), so that it can recognise the two staves as one piano.
-  const setup = (label, ch) => [name('Acoustic Grand Piano ' + label), { t: 0, o: 1, d: [0xB0 | ch, 0, 0] }, { t: 0, o: 1, d: [0xC0 | ch, 0] }, { t: 0, o: 1, d: [0xB0 | ch, 7, 96] }];
-  const chan = { R: 0, L: 1 }, hands = { R: setup('RH', 0), L: setup('LH', 1) };
+  // Same track layout as the MIDI files Notation Composer saves: an empty "Acoustic Grand Piano"
+  // track, then "Track 1 RH" and "Track 1 LH", one channel per hand, pedal on both. Of the layouts
+  // tried, this one Notation lays out best.
+  const setup = (label, ch) => [name(label), { t: 0, o: 1, d: [0xB0 | ch, 0, 0] }, { t: 0, o: 1, d: [0xC0 | ch, 0] }, { t: 0, o: 1, d: [0xB0 | ch, 7, 96] }];
+  const chan = { R: 0, L: 1 }, hands = { R: setup('Track 1 RH', 0), L: setup('Track 1 LH', 1) }, piano = setup('Acoustic Grand Piano', 1);
   const pedal = (t, v) => { for (const h of 'RL') hands[h].push({ t, o: 2, d: [0xB0 | chan[h], 64, v] }); };
   for (const list of byKey.values()) {
     list.sort((x, y) => x.a - y.a || y.b - x.b);
@@ -978,8 +987,8 @@ function toMidi(score) {
   }
   if (down) pedal(end, 0);
 
-  const out = [...bytes('MThd'), ...u32(6), 0, 1, 0, 3, PPQ >> 8, PPQ & 255];
-  for (const track of [conductor, hands.R, hands.L]) {
+  const out = [...bytes('MThd'), ...u32(6), 0, 1, 0, 4, PPQ >> 8, PPQ & 255];
+  for (const track of [conductor, piano, hands.R, hands.L]) {
     const body = []; let t = 0;
     for (const e of track.sort((x, y) => x.t - y.t || x.o - y.o)) { body.push(...vlq(e.t - t), ...e.d); t = e.t; }
     body.push(...vlq(end - t), 0xFF, 0x2F, 0);
