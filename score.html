@@ -972,7 +972,8 @@ function toMidi(score) {
   // tried, this one Notation lays out best.
   const setup = (label, ch) => [name(label), { t: 0, o: 1, d: [0xB0 | ch, 0, 0] }, { t: 0, o: 1, d: [0xC0 | ch, 0] }, { t: 0, o: 1, d: [0xB0 | ch, 7, 96] }];
   const chan = { R: 0, L: 1 }, hands = { R: setup('Track 1 RH', 0), L: setup('Track 1 LH', 1) }, piano = setup('Acoustic Grand Piano', 1);
-  const pedal = (t, v) => { for (const h of 'RL') hands[h].push({ t, o: 2, d: [0xB0 | chan[h], 64, v] }); };
+  // Pedal only as down (127) or up (0), on the left-hand track alone: Notation Composer reads nothing in between.
+  const pedal = (t, v) => hands.L.push({ t, o: 2, d: [0xB0 | chan.L, 64, v] });
   for (const list of byKey.values()) {
     list.sort((x, y) => x.a - y.a || y.b - x.b);
     const kept = list.filter((n, i) => !i || n.a !== list[i - 1].a);
@@ -982,8 +983,8 @@ function toMidi(score) {
     });
   }
   let down = 0;
-  for (const e of score.events) if ((e.msg[0] & 0xF0) === 0xB0 && e.msg[1] === 64 && e.msg[2] !== down) {
-    down = e.msg[2]; pedal(at(score.scoreBeat(e.deltaBeats)), down);
+  for (const e of score.events) if ((e.msg[0] & 0xF0) === 0xB0 && e.msg[1] === 64 && (e.msg[2] >= 64 ? 127 : 0) !== down) {
+    down = e.msg[2] >= 64 ? 127 : 0; pedal(at(score.scoreBeat(e.deltaBeats)), down);
   }
   if (down) pedal(end, 0);
 
